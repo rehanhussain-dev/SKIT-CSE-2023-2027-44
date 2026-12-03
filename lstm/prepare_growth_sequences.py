@@ -1,4 +1,5 @@
 
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -25,16 +26,34 @@ SEQUENCE_LENGTH = 4
 MIN_VALID_COVERAGE = 0.80
 FORECAST_DAYS = 7
 
+NATIVE_SOURCE_TYPE = "Sentinel-2 nominal 10m export"
+
 VEGETATION_FEATURES = [
     "ndvi_mean",
     "ndre_mean",
     "si_mean",
 ]
 
-FEATURE_COLUMNS = [
-    *VEGETATION_FEATURES,
+TEMPORAL_FEATURES = [
     "days_since_season_start",
     "days_since_previous_observation",
+]
+
+FEATURE_PROFILES = {
+    "full": [
+        "ndvi_mean",
+        "ndre_mean",
+        "si_mean",
+    ],
+    "ndvi-only": [
+        "ndvi_mean",
+    ],
+}
+
+# Preserve the original default feature configuration.
+FEATURE_COLUMNS = [
+    *VEGETATION_FEATURES,
+    *TEMPORAL_FEATURES,
 ]
 
 SEASON_SPLITS = {
@@ -57,12 +76,28 @@ SEASON_SPLITS = {
 }
 
 
-def load_observations():
+def load_observations(
+    input_file=INPUT_FILE,
+    expected_source_type=NATIVE_SOURCE_TYPE,
+    vegetation_features=None,
+):
 
-    if not INPUT_FILE.exists():
-        raise FileNotFoundError(INPUT_FILE)
+    if vegetation_features is None:
+        vegetation_features = VEGETATION_FEATURES
 
-    df = pd.read_csv(INPUT_FILE)
+    vegetation_features = list(vegetation_features)
+
+    if "ndvi_mean" not in vegetation_features:
+        raise ValueError(
+            "NDVI is required for the prediction target."
+        )
+
+    input_file = Path(input_file)
+
+    if not input_file.is_file():
+        raise FileNotFoundError(input_file)
+
+    df = pd.read_csv(input_file)
 
     required = [
         "field_id",
@@ -70,7 +105,10 @@ def load_observations():
         "season",
         "valid_coverage",
         "quality_pass",
-        *VEGETATION_FEATURES,
+        "source_file",
+        "source_type",
+        "crop_identity",
+        *vegetation_features,
     ]
 
     missing = [
@@ -81,6 +119,40 @@ def load_observations():
     if missing:
         raise ValueError(
             f"Missing columns: {missing}"
+        )
+
+    if df.empty:
+        raise ValueError("Empty observation dataset.")
+
+    # Require traceable source information.
+    for col in [
+        "source_file",
+        "source_type",
+        "crop_identity",
+    ]:
+
+        values = (
+            df[col]
+            .astype("string")
+            .str.strip()
+        )
+
+        if values.fillna("").eq("").any():
+            raise ValueError(
+                f"Missing provenance information: {col}"
+            )
+
+    # Prevent accidental mixing of different sources.
+    source_types = set(
+        df["source_type"]
+        .astype("string")
+        .str.strip()
+    )
+
+    if source_types != {expected_source_type}:
+        raise ValueError(
+            f"Unexpected observation sources: {source_types}. "
+            f"Expected: {expected_source_type}"
         )
 
     df["date"] = pd.to_datetime(
@@ -109,7 +181,8 @@ def load_observations():
         )
     ].copy()
 
-    for col in VEGETATION_FEATURES:
+    # Validate only the selected vegetation features.
+    for col in vegetation_features:
 
         accepted[col] = pd.to_numeric(
             accepted[col], errors="raise"
@@ -122,7 +195,7 @@ def load_observations():
         raise ValueError("Missing accepted values.")
 
     if not np.isfinite(
-        accepted[VEGETATION_FEATURES].to_numpy()
+        accepted[vegetation_features].to_numpy()
     ).all():
         raise ValueError("Invalid vegetation values.")
 
@@ -157,7 +230,14 @@ def load_observations():
     ).reset_index(drop=True)
 
 
-def create_sequences(df, split):
+def create_sequences(
+    df,
+    split,
+    feature_columns=None,
+):
+
+    if feature_columns is None:
+        feature_columns = FEATURE_COLUMNS
 
     sequences = []
     targets = []
@@ -201,8 +281,7 @@ def create_sequences(df, split):
                 target["date"] - last_date
             ).days
 
-            # Predict the next scheduled weekly
-            # composite, not an arbitrary future date.
+            # Predict the next scheduled weekly composite.
             if forecast_gap != FORECAST_DAYS:
                 continue
 
@@ -217,11 +296,9 @@ def create_sequences(df, split):
                 .fillna(0)
             )
 
-            # Zero denotes the first input observation,
-            # for which the preceding gap is not supplied.
-
+            # Zero denotes the first input observation.
             values = window[
-                FEATURE_COLUMNS
+                feature_columns
             ].to_numpy(dtype=np.float32)
 
             sequences.append(values)
@@ -271,14 +348,120 @@ def create_sequences(df, split):
 
 def main():
 
-    df = load_observations()
+    parser = argparse.ArgumentParser(
+        description="Prepare LSTM growth trajectory sequences."
+    )
+
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help="Path to the vegetation-index CSV.",
+    )
+
+    parser.add_argument(
+        "--source-type",
+        default=None,
+        help="Expected declared satellite source type.",
+    )
+
+    parser.add_argument(
+        "--feature-profile",
+        choices=list(FEATURE_PROFILES),
+        default="full",
+        help=(
+            "full: NDVI, NDRE, SI and temporal features; "
+            "ndvi-only: NDVI and temporal features."
+        ),
+    )
+
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="New directory for separate experimental outputs.",
+    )
+
+    args = parser.parse_args()
+
+    input_file = (
+        args.input.resolve()
+        if args.input is not None
+        else INPUT_FILE
+    )
+
+    source_type = (
+        args.source_type
+        if args.source_type is not None
+        else NATIVE_SOURCE_TYPE
+    )
+
+    feature_profile = args.feature_profile
+
+    vegetation_features = FEATURE_PROFILES[
+        feature_profile
+    ]
+
+    feature_columns = [
+        *vegetation_features,
+        *TEMPORAL_FEATURES,
+    ]
+
+    # Protect the original baseline.
+    if (
+        args.input is not None
+        or args.source_type is not None
+        or feature_profile != "full"
+    ) and args.output_dir is None:
+
+        parser.error(
+            "Custom inputs require --output-dir "
+            "to protect the existing baseline."
+        )
+
+    output_dir = (
+        args.output_dir.resolve()
+        if args.output_dir is not None
+        else None
+    )
+
+    if output_dir is not None:
+
+        if output_dir.exists():
+            parser.error(
+                f"Experimental output directory already exists: "
+                f"{output_dir}"
+            )
+
+        output_file = (
+            output_dir / "growth_sequences.pt"
+        )
+
+        metadata_file = (
+            output_dir / "growth_sequences_metadata.csv"
+        )
+
+    else:
+
+        output_file = OUTPUT_FILE
+        metadata_file = METADATA_FILE
+
+    df = load_observations(
+        input_file=input_file,
+        expected_source_type=source_type,
+        vegetation_features=vegetation_features,
+    )
 
     datasets = {}
     metadata_parts = []
 
     for split in SEASON_SPLITS:
 
-        x, y, meta = create_sequences(df, split)
+        x, y, meta = create_sequences(
+            df,
+            split,
+            feature_columns=feature_columns,
+        )
 
         datasets[split] = {
             "X": x,
@@ -291,7 +474,7 @@ def main():
     train_x = datasets["train"]["X"]
 
     flat_train = train_x.reshape(
-        -1, len(FEATURE_COLUMNS)
+        -1, len(feature_columns)
     ).astype(np.float64)
 
     means = flat_train.mean(axis=0)
@@ -335,14 +518,24 @@ def main():
     ):
         raise ValueError("Season leakage detected.")
 
+    # Create a new experiment directory only after
+    # successful sequence preparation.
+    if output_dir is not None:
+
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=False,
+        )
+
     metadata.to_csv(
-        METADATA_FILE, index=False
+        metadata_file, index=False
     )
 
     torch.save(
         {
             "datasets": datasets,
-            "feature_columns": FEATURE_COLUMNS,
+            "feature_profile": feature_profile,
+            "feature_columns": feature_columns,
             "sequence_length": SEQUENCE_LENGTH,
             "forecast_days": FORECAST_DAYS,
             "normalization_mean": means.tolist(),
@@ -350,20 +543,25 @@ def main():
             "normalization_fitted_on": "train",
             "season_splits": SEASON_SPLITS,
             "target": "next_weekly_ndvi",
-            "source": str(INPUT_FILE),
+            "source": str(input_file),
+            "source_type": source_type,
             "data_type": (
                 "Exploratory vegetation-index forecasting; "
                 "not measured yield or validated wheat growth"
             ),
         },
-        OUTPUT_FILE,
+        output_file,
     )
 
     print("\nGROWTH SEQUENCE PREPARATION: PASS")
 
+    print("Input dataset:", input_file)
+    print("Declared source type:", source_type)
+    print("Feature profile:", feature_profile)
     print("Accepted observations:", len(df))
     print("Sequence length:", SEQUENCE_LENGTH)
-    print("Input features:", FEATURE_COLUMNS)
+    print("Input features:", feature_columns)
+    print("Number of input features:", len(feature_columns))
     print("Forecast horizon:", FORECAST_DAYS)
     print("Normalization fitted on: train only")
 
@@ -405,8 +603,8 @@ def main():
     )
 
     print("\nTotal sequences:", len(metadata))
-    print("Saved tensor:", OUTPUT_FILE)
-    print("Saved metadata:", METADATA_FILE)
+    print("Saved tensor:", output_file)
+    print("Saved metadata:", metadata_file)
 
 
 if __name__ == "__main__":

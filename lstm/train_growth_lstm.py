@@ -1,4 +1,6 @@
 
+import argparse
+import hashlib
 import random
 from copy import deepcopy
 from pathlib import Path
@@ -115,18 +117,80 @@ def evaluate(model, x, y, criterion):
 
 def main():
 
-    set_seed()
-
-    if not DATA_FILE.exists():
-        raise FileNotFoundError(DATA_FILE)
-
-    OUTPUT_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
+    # Configurable command-line interface.
+    parser = argparse.ArgumentParser(
+        description="Train the LSTM growth forecasting model."
     )
 
+    parser.add_argument(
+        "--data",
+        type=Path,
+        default=None,
+        help="Path to the prepared growth sequence tensor.",
+    )
+
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="New directory for experimental training outputs.",
+    )
+
+    args = parser.parse_args()
+
+    data_file = (
+        args.data.resolve()
+        if args.data is not None
+        else DATA_FILE
+    )
+
+    # Prevent custom datasets from overwriting
+    # the original model and training history.
+    if (
+        args.data is not None
+        and args.output_dir is None
+    ):
+
+        parser.error(
+            "Custom datasets require --output-dir "
+            "to protect the existing baseline."
+        )
+
+    custom_output = args.output_dir is not None
+
+    output_dir = (
+        args.output_dir.resolve()
+        if custom_output
+        else OUTPUT_DIR
+    )
+
+    if custom_output and output_dir.exists():
+
+        parser.error(
+            f"Experimental output directory already exists: "
+            f"{output_dir}"
+        )
+
+    model_file = (
+        output_dir / "growth_lstm_best.pt"
+    )
+
+    history_file = (
+        output_dir / "growth_lstm_training_history.csv"
+    )
+
+    set_seed()
+
+    if not data_file.is_file():
+        raise FileNotFoundError(data_file)
+
+    # Record the exact input tensor identity.
+    dataset_sha256 = hashlib.sha256(
+        data_file.read_bytes()
+    ).hexdigest()
+
     data = torch.load(
-        DATA_FILE,
+        data_file,
         map_location="cpu",
         weights_only=True,
     )
@@ -136,6 +200,35 @@ def main():
 
     if data["normalization_fitted_on"] != "train":
         raise ValueError("Invalid normalization source.")
+
+    # Preserve compatibility with the original
+    # native-resolution sequence tensor.
+    source_type = data.get("source_type")
+
+    if source_type is None:
+
+        if args.data is not None:
+            raise ValueError(
+                "Custom dataset is missing source_type. "
+                "Regenerate it using the updated "
+                "prepare_growth_sequences.py."
+            )
+
+        source_type = "Sentinel-2 nominal 10m export"
+
+    if (
+        not isinstance(source_type, str)
+        or not source_type.strip()
+    ):
+        raise ValueError("Invalid dataset source type.")
+
+    source_file = data.get("source")
+
+    if (
+        not isinstance(source_file, str)
+        or not source_file.strip()
+    ):
+        raise ValueError("Missing dataset source provenance.")
 
     train_x = data["datasets"]["train"]["X"]
     train_y = data["datasets"]["train"]["y"]
@@ -201,6 +294,11 @@ def main():
 
     print("GROWTH LSTM TRAINING")
     print("--------------------")
+
+    print("Input tensor:", data_file)
+    print("Observation source:", source_file)
+    print("Declared source type:", source_type)
+    print("Dataset SHA-256:", dataset_sha256)
 
     print("Device:", DEVICE)
     print("Random seed:", SEED)
@@ -311,8 +409,15 @@ def main():
 
     history_df = pd.DataFrame(history)
 
+    # Create the output directory only after
+    # training has completed successfully.
+    output_dir.mkdir(
+        parents=True,
+        exist_ok=not custom_output,
+    )
+
     history_df.to_csv(
-        HISTORY_FILE,
+        history_file,
         index=False,
     )
 
@@ -328,23 +433,32 @@ def main():
             "normalization_fitted_on": "train",
             "season_splits": data["season_splits"],
             "target": data["target"],
+
+            # Dataset provenance.
+            "source": source_file,
+            "source_type": source_type,
+            "sequence_file": str(data_file),
+            "dataset_sha256": dataset_sha256,
+
             "best_epoch": best_epoch,
             "best_validation_mse": final_val_loss,
             "best_validation_mae": final_val_mae,
             "seed": SEED,
+
             "training_config": {
                 "batch_size": BATCH_SIZE,
                 "learning_rate": LEARNING_RATE,
                 "max_epochs": MAX_EPOCHS,
                 "patience": PATIENCE,
             },
+
             "data_type": (
-                "Exploratory native-resolution NDVI "
+                "Exploratory vegetation-index NDVI "
                 "forecasting model; not a validated "
                 "wheat yield prediction model"
             ),
         },
-        MODEL_FILE,
+        model_file,
     )
 
     print("\nTRAINING SUMMARY")
@@ -378,8 +492,8 @@ def main():
         f"{final_val_mae:.6f}",
     )
 
-    print("Saved model:", MODEL_FILE)
-    print("Saved history:", HISTORY_FILE)
+    print("Saved model:", model_file)
+    print("Saved history:", history_file)
 
     print("Test dataset evaluated: NO")
 

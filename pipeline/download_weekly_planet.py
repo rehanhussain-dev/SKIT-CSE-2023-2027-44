@@ -1,19 +1,20 @@
 """
-download_planet_weekly.py
+download_weekly_planet.py
 -------------------------
 Fetches weekly 3m PlanetScope scenes across 10 Rabi seasons,
-detects 8-band vs 4-band asset compatibility dynamically, clips via Planet
-Orders API, saves locally to ~/Documents/my-srgan-data/planet/farmA_YYYYMMDD.tif,
+detects 8-band vs 4-band asset compatibility dynamically with valid PSScene fallback chains,
+deduplicates across both local storage and Google Drive,
+clips via Planet Orders API, saves locally to ~/Documents/my-srgan-data/planet/farmA_YYYYMMDD.tif,
 and mirrors to Google Drive.
 """
 
 import argparse
+import io
 import os
 import re
 import socket
-import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import requests
 from dotenv import load_dotenv
@@ -23,7 +24,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from google.auth.exceptions import RefreshError
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from googleapiclient.errors import HttpError
 
 socket.setdefaulttimeout(120.0)
@@ -124,14 +125,56 @@ def get_or_create_drive_folder(service, folder_name):
     return folder.get("id")
 
 
-def file_exists_in_drive(service, file_name, folder_id):
-    query = f"'{folder_id}' in parents and name='{file_name}' and trashed=false"
-    results = service.files().list(q=query, spaces="drive", fields="files(id, name)").execute()
-    return len(results.get("files", [])) > 0
+def list_drive_folder_files(service, folder_id) -> dict[str, str]:
+    """Returns a dict mapping {filename: file_id} for all non-trashed files in the Drive folder."""
+    drive_files = {}
+    page_token = None
+    query = f"'{folder_id}' in parents and trashed=false"
+
+    while True:
+        results = (
+            service.files()
+            .list(
+                q=query,
+                spaces="drive",
+                fields="nextPageToken, files(id, name)",
+                pageSize=1000,
+                pageToken=page_token,
+            )
+            .execute()
+        )
+        for f in results.get("files", []):
+            drive_files[f["name"]] = f["id"]
+
+        page_token = results.get("nextPageToken")
+        if not page_token:
+            break
+
+    return drive_files
 
 
-def upload_to_drive(service, file_path: Path, target_drive_name: str, folder_id: str, max_retries: int = 5):
-    if file_exists_in_drive(service, target_drive_name, folder_id):
+def download_from_drive(service, file_id: str, target_path: Path):
+    """Restores a file from Google Drive to the local folder if missing locally."""
+    request = service.files().get_media(fileId=file_id)
+    with io.FileIO(target_path, "wb") as fh:
+        downloader = MediaIoBaseDownload(fh, request, chunksize=1024 * 1024)
+        done = False
+        while not done:
+            status, done = downloader.next_chunk()
+            if status:
+                print(f"    [Drive Restore] {int(status.progress() * 100)}% downloaded...")
+    print(f"  [Drive -> Local] Restored: {target_path.name}")
+
+
+def upload_to_drive(
+    service,
+    file_path: Path,
+    target_drive_name: str,
+    folder_id: str,
+    drive_index: dict[str, str],
+    max_retries: int = 5,
+):
+    if target_drive_name in drive_index:
         print(f"  [Drive] Skipping: '{target_drive_name}' already exists.")
         return
 
@@ -155,19 +198,22 @@ def upload_to_drive(service, file_path: Path, target_drive_name: str, folder_id:
             print(f"    [Timeout] Retrying in {wait_time}s ({retry_count}/{max_retries})...")
             time.sleep(wait_time)
 
-    print(f"  [Drive] Uploaded as: {target_drive_name} (ID: {response.get('id')})")
+    new_id = response.get("id")
+    drive_index[target_drive_name] = new_id
+    print(f"  [Drive] Uploaded as: {target_drive_name} (ID: {new_id})")
 
 
-# ── Planet API Logic ──────────────────────────────────────────────────────────
+# ── Local & Drive Deduplication Helpers ───────────────────────────────────────
 
-def generate_weekly_intervals(start_str, end_str):
+def generate_weekly_intervals(start_str: str, end_str: str):
+    """Generates non-overlapping 7-day intervals."""
     start_dt = datetime.strptime(start_str, "%Y-%m-%d")
     end_dt = datetime.strptime(end_str, "%Y-%m-%d")
     intervals = []
 
     current_dt = start_dt
-    while current_dt < end_dt:
-        next_dt = min(current_dt + timedelta(days=7), end_dt)
+    while current_dt <= end_dt:
+        next_dt = min(current_dt + timedelta(days=6), end_dt)
         tag = current_dt.strftime("%Y%m%d")
         intervals.append(
             (
@@ -176,14 +222,59 @@ def generate_weekly_intervals(start_str, end_str):
                 tag,
             )
         )
-        current_dt = next_dt
+        current_dt += timedelta(days=7)
     return intervals
 
 
-def find_clearest_scene_with_bundle(w_start, w_end):
+def find_existing_window_assets(
+    w_start_str: str, w_end_str: str, drive_index: dict[str, str]
+) -> tuple[list[Path], list[str]]:
     """
-    Finds the clearest scene and selects 'analytic_8b_sr_udm2' if the satellite
-    supports 8-band, otherwise falls back to 'analytic_sr_udm2' (4-band).
+    Checks both local PLANET_DIR and Google Drive index for any farmA_YYYYMMDD.tif
+    (and optional _udm2.tif) falling within [w_start, w_end].
+    Returns (matching_local_paths, matching_drive_filenames).
+    """
+    w_start = datetime.strptime(w_start_str[:10], "%Y-%m-%d")
+    w_end = datetime.strptime(w_end_str[:10], "%Y-%m-%d")
+    pattern = re.compile(rf"^{FARM_PREFIX}_(\d{{8}})(?:_udm2)?\.tif$")
+
+    local_matches = []
+    for tif_path in sorted(PLANET_DIR.glob(f"{FARM_PREFIX}_*.tif")):
+        match = pattern.search(tif_path.name)
+        if match:
+            file_dt = datetime.strptime(match.group(1), "%Y%m%d")
+            if w_start <= file_dt <= w_end:
+                local_matches.append(tif_path)
+
+    drive_matches = []
+    for fname in sorted(drive_index.keys()):
+        match = pattern.search(fname)
+        if match:
+            file_dt = datetime.strptime(match.group(1), "%Y%m%d")
+            if w_start <= file_dt <= w_end:
+                drive_matches.append(fname)
+
+    return local_matches, drive_matches
+
+
+def extract_acquisition_date(filename: str) -> str:
+    match = re.search(r"(\d{8})_\d{6}", filename)
+    if match:
+        return match.group(1)
+    fallback = re.search(r"(20[12]\d{5})", filename)
+    if fallback:
+        return fallback.group(1)
+    return datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+# ── Planet API Logic ──────────────────────────────────────────────────────────
+
+def find_clearest_scene_with_bundle(w_start: str, w_end: str):
+    """
+    Finds the clearest scene and selects a valid PSScene Orders API bundle
+    with fallback chains:
+      - 8-band SuperDove: analytic_8b_sr_udm2 -> analytic_sr_udm2 -> analytic_udm2
+      - 4-band Dove:      analytic_sr_udm2 -> analytic_udm2
     """
     search_payload = {
         "item_types": [ITEM_TYPE],
@@ -198,28 +289,34 @@ def find_clearest_scene_with_bundle(w_start, w_end):
     }
     resp = requests.post(DATA_URL, auth=AUTH, json=search_payload)
     if resp.status_code != 200:
+        print(f"  [Search Error {resp.status_code}]: {resp.text}")
         return None, None
 
     features = resp.json().get("features", [])
     if not features:
         return None, None
 
-    features.sort(key=lambda f: f["properties"]["cloud_cover"])
+    features.sort(
+        key=lambda f: (
+            f["properties"].get("cloud_cover", 1.0),
+            0 if f["properties"].get("instrument") == "PSB.SD" else 1,
+        )
+    )
     best = features[0]
     scene_id = best["id"]
     assets = best.get("assets", [])
+    instrument = best.get("properties", {}).get("instrument", "")
 
-    # Check if 8-band surface reflectance is supported
-    if "ortho_analytic_8b_sr" in assets or best.get("properties", {}).get("instrument") == "PSB.SD":
-        bundle = "analytic_8b_sr_udm2"
+    if "ortho_analytic_8b_sr" in assets or instrument == "PSB.SD":
+        bundle = "analytic_8b_sr_udm2,analytic_sr_udm2,analytic_udm2"
     else:
-        bundle = "analytic_sr_udm2"
+        bundle = "analytic_sr_udm2,analytic_udm2"
 
     return scene_id, bundle
 
 
 def submit_orders_by_bundle(matched_pairs, season_tag):
-    """Submits separate batch orders for 8-band and 4-band scenes."""
+    """Submits separate batch orders grouped by product bundle fallback chain."""
     grouped = {}
     for sid, bundle in matched_pairs:
         grouped.setdefault(bundle, []).append(sid)
@@ -227,8 +324,9 @@ def submit_orders_by_bundle(matched_pairs, season_tag):
     order_ids = []
     for bundle, item_ids in grouped.items():
         unique_ids = list(dict.fromkeys(item_ids))
+        primary_bundle_label = bundle.split(",")[0]
         order_payload = {
-            "name": f"rabi_{season_tag}_{bundle}_{int(time.time())}",
+            "name": f"rabi_{season_tag}_{primary_bundle_label}_{int(time.time())}",
             "products": [
                 {
                     "item_ids": unique_ids,
@@ -249,17 +347,18 @@ def submit_orders_by_bundle(matched_pairs, season_tag):
     return order_ids
 
 
-def extract_acquisition_date(filename: str) -> str:
-    match = re.search(r"(\d{8})_\d{6}", filename)
-    if match:
-        return match.group(1)
-    fallback = re.search(r"(202\d{5})", filename)
-    if fallback:
-        return fallback.group(1)
-    return datetime.utcnow().strftime("%Y%m%d")
+def download_file(url: str, target_path: Path):
+    with requests.get(url, stream=True) as r:
+        r.raise_for_status()
+        with open(target_path, "wb") as f:
+            for chunk in r.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    f.write(chunk)
 
 
-def poll_and_transfer_order(order_id, drive_service, drive_folder_id, poll_interval=20):
+def poll_and_transfer_order(
+    order_id, drive_service, drive_folder_id, drive_index: dict[str, str], save_udm2=False, poll_interval=20
+):
     status_url = f"{ORDERS_URL}/{order_id}"
     print(f"Polling order {order_id}...")
 
@@ -273,33 +372,42 @@ def poll_and_transfer_order(order_id, drive_service, drive_folder_id, poll_inter
         state = data.get("state")
         print(f"  Order State: {state}")
 
-        if state == "success":
+        if state in ["success", "partial"]:
+            if state == "partial":
+                print(f"  [Warning] Order {order_id} finished with 'partial' status. Downloading available items...")
+
             results = data.get("_links", {}).get("results", [])
-            print(f"Found {len(results)} outputs. Transferring GeoTIFFs...")
+            print(f"Found {len(results)} outputs. Processing GeoTIFFs...")
 
             for item in results:
                 raw_filename = item["name"].split("/")[-1]
+                if not raw_filename.endswith(".tif"):
+                    continue
 
-                # Match both 8-band and 4-band BOA surface reflectance GeoTIFFs
-                if raw_filename.endswith(".tif") and "AnalyticMS_SR" in raw_filename:
-                    acq_date = extract_acquisition_date(raw_filename)
+                acq_date = extract_acquisition_date(raw_filename)
+                formatted_name = None
+
+                # Matches 8-band SR, 4-band SR, and fallback analytic_udm2 TOA imagery
+                if "AnalyticMS" in raw_filename:
                     formatted_name = f"{FARM_PREFIX}_{acq_date}.tif"
-                    local_target_path = PLANET_DIR / formatted_name
+                elif save_udm2 and "udm2" in raw_filename.lower():
+                    formatted_name = f"{FARM_PREFIX}_{acq_date}_udm2.tif"
 
-                    if local_target_path.exists():
-                        print(f"  [Local] File already exists: {formatted_name}")
-                    else:
-                        download_url = item["location"]
-                        print(f"  Downloading: {raw_filename} -> {formatted_name}")
-                        with requests.get(download_url, stream=True) as r:
-                            r.raise_for_status()
-                            with open(local_target_path, "wb") as f:
-                                for chunk in r.iter_content(chunk_size=1024 * 1024):
-                                    if chunk:
-                                        f.write(chunk)
-                        print(f"  Saved locally: {local_target_path.name}")
+                if not formatted_name:
+                    continue
 
-                    upload_to_drive(drive_service, local_target_path, formatted_name, drive_folder_id)
+                local_target_path = PLANET_DIR / formatted_name
+                if local_target_path.exists():
+                    print(f"  [Local] File already exists: {formatted_name}")
+                elif formatted_name in drive_index:
+                    print(f"  [Drive] File already in Drive ({formatted_name}). Restoring locally...")
+                    download_from_drive(drive_service, drive_index[formatted_name], local_target_path)
+                else:
+                    print(f"  Downloading from Planet: {raw_filename} -> {formatted_name}")
+                    download_file(item["location"], local_target_path)
+                    print(f"  Saved locally: {local_target_path.name}")
+
+                upload_to_drive(drive_service, local_target_path, formatted_name, drive_folder_id, drive_index)
             break
 
         elif state in ["failed", "cancelled"]:
@@ -309,11 +417,16 @@ def poll_and_transfer_order(order_id, drive_service, drive_folder_id, poll_inter
         time.sleep(poll_interval)
 
 
-def run_pipeline(start_year, end_year):
+def run_pipeline(start_year: int, end_year: int, save_udm2: bool = False):
     print(f"Initializing Google Drive service for target folder '{DRIVE_TARGET_FOLDER}'...")
     drive_service = get_drive_service()
     drive_folder_id = get_or_create_drive_folder(drive_service, DRIVE_TARGET_FOLDER)
     print(f"Target Google Drive Folder ID: {drive_folder_id}")
+
+    print("Indexing existing files in Google Drive to prevent duplicates...")
+    drive_index = list_drive_folder_files(drive_service, drive_folder_id)
+    local_count = len(list(PLANET_DIR.glob(f"{FARM_PREFIX}_*.tif")))
+    print(f"Found {local_count} local GeoTIFF(s) and {len(drive_index)} Drive file(s).")
 
     for year in range(start_year, end_year + 1):
         season_start = f"{year}-10-15"
@@ -325,17 +438,34 @@ def run_pipeline(start_year, end_year):
         matched_pairs = []
 
         for w_start, w_end, tag in intervals:
-            expected_local_file = PLANET_DIR / f"{FARM_PREFIX}_{tag}.tif"
-            
-            # Check local directory first to save API quota and orders
-            if expected_local_file.exists():
-                print(f"  [{tag}] Local copy exists ({expected_local_file.name}). Mirroring to Drive if missing...")
-                upload_to_drive(drive_service, expected_local_file, expected_local_file.name, drive_folder_id)
+            local_matches, drive_matches = find_existing_window_assets(w_start, w_end, drive_index)
+            primary_local = [f for f in local_matches if not f.name.endswith("_udm2.tif")]
+            primary_drive = [f for f in drive_matches if not f.endswith("_udm2.tif")]
+
+            # Case 1: Already exists locally -> ensure Drive has a copy and skip Planet order
+            if primary_local:
+                print(f"  [{tag}] Already exists locally ({primary_local[0].name}). Verifying Drive sync...")
+                for local_file in local_matches:
+                    if local_file.name.endswith("_udm2.tif") and not save_udm2:
+                        continue
+                    upload_to_drive(drive_service, local_file, local_file.name, drive_folder_id, drive_index)
                 continue
 
+            # Case 2: Missing locally, but already exists in Google Drive -> restore locally and skip Planet order
+            if primary_drive:
+                print(f"  [{tag}] Already exists on Drive ({primary_drive[0]}). Restoring locally...")
+                for d_fname in drive_matches:
+                    if d_fname.endswith("_udm2.tif") and not save_udm2:
+                        continue
+                    target_local = PLANET_DIR / d_fname
+                    if not target_local.exists():
+                        download_from_drive(drive_service, drive_index[d_fname], target_local)
+                continue
+
+            # Case 3: Missing in both -> query Planet catalog
             scene_id, bundle = find_clearest_scene_with_bundle(w_start, w_end)
             if scene_id:
-                print(f"  [{tag}] Selected: {scene_id} (Bundle: {bundle})")
+                print(f"  [{tag}] Selected new scene: {scene_id} (Bundle: {bundle})")
                 matched_pairs.append((scene_id, bundle))
             else:
                 print(f"  [{tag}] No clear scene found.")
@@ -344,7 +474,7 @@ def run_pipeline(start_year, end_year):
             print(f"\nSubmitting batch orders for {len(matched_pairs)} new weekly scenes...")
             order_ids = submit_orders_by_bundle(matched_pairs, season_tag)
             for oid in order_ids:
-                poll_and_transfer_order(oid, drive_service, drive_folder_id)
+                poll_and_transfer_order(oid, drive_service, drive_folder_id, drive_index, save_udm2=save_udm2)
         else:
             print(f"No new scenes required for season {season_tag}.")
 
@@ -353,6 +483,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Multi-Season Adaptive Planet Downloader")
     parser.add_argument("--start_year", type=int, default=2016, help="First Rabi season starting year (default: 2016)")
     parser.add_argument("--end_year", type=int, default=2025, help="Last Rabi season starting year (default: 2025)")
+    parser.add_argument(
+        "--save_udm2",
+        action="store_true",
+        help="Also save UDM2 cloud/usability masks locally as farmA_YYYYMMDD_udm2.tif and upload to Drive",
+    )
     args = parser.parse_args()
 
-    run_pipeline(args.start_year, args.end_year)
+    run_pipeline(args.start_year, args.end_year, save_udm2=args.save_udm2)

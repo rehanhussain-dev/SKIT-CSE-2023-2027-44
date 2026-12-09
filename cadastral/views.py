@@ -44,9 +44,9 @@ def health_check(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def plot_result(request, pk):
-    """Yield and area are computed from the plot polygon on a synthetic grid.
+    """Yield, area and zones are computed from the plot polygon on a synthetic grid.
 
-    The stress split and zones are still mock until the real model arrives.
+    The stress split is still mock until the real model arrives.
     """
     plot = get_object_or_404(FarmPlot, pk=pk)
 
@@ -59,15 +59,11 @@ def plot_result(request, pk):
         {
             "plot_id": plot.pk,
             "is_mock": True,
-            "mock_parts": ["yield_grid", "stress_breakdown", "zones"],
+            "mock_parts": ["yield_grid", "stress_breakdown"],
             "area_hectares": computed["area_hectares"],
             "yield_tons": computed["yield_tons"],
             "mean_yield_tons_per_hectare": computed["mean_yield_tons_per_hectare"],
             "stress_breakdown": computed["stress_breakdown"],
-            "zones": [
-                {"zone_id": 1, "label": "high", "yield_tons_per_hectare": 3.1},
-                {"zone_id": 2, "label": "medium", "yield_tons_per_hectare": 2.4},
-                {"zone_id": 3, "label": "low", "yield_tons_per_hectare": 1.6},
-            ],
+            "zones": computed["zones"],
         }
     )

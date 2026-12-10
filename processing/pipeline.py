@@ -9,7 +9,7 @@ import rasterio
 from shapely.geometry import shape
 from sklearn.ensemble import RandomForestRegressor
 
-from aggregate import DEFAULT_UNIT, aggregate
+from aggregate import DEFAULT_UNIT, aggregate, zone_summary
 from mask_field import mask_field
 from shap_mock import RNG_SEED, make_mock_table, stress_shares, stress_split
 
@@ -26,8 +26,16 @@ def mock_stress_split():
     return stress_split(stress_shares(model, features))
 
 
+def _summarise(values, inside, pixel_area_m2, unit):
+    """Totals, yield zones and the mock stress split for one field."""
+    result = aggregate(values, inside, pixel_area_m2, unit)
+    result["zones"] = zone_summary(values, inside, pixel_area_m2, unit)
+    result["stress_breakdown"] = dict(mock_stress_split())
+    return result
+
+
 def process_field(polygon_geojson, raster_path, unit=DEFAULT_UNIT):
-    """Return yield, area and stress split for one GeoJSON polygon."""
+    """Return yield, area, zones and stress split for one GeoJSON polygon."""
     polygon_lonlat = shape(polygon_geojson)
 
     with rasterio.open(raster_path) as src:
@@ -38,9 +46,8 @@ def process_field(polygon_geojson, raster_path, unit=DEFAULT_UNIT):
         pixel_area_m2 = abs(src.res[0] * src.res[1])
 
     _, inside = mask_field(values, transform, raster_crs, polygon_lonlat, nodata)
-    result = aggregate(values, inside, pixel_area_m2, unit)
-    result["stress_breakdown"] = dict(mock_stress_split())
-    return result
+    return _summarise(values, inside, pixel_area_m2, unit)
+
 
 def process_polygon(polygon_geojson, unit=DEFAULT_UNIT):
     """Same result as process_field, but builds the mock grid in memory.
@@ -51,9 +58,7 @@ def process_polygon(polygon_geojson, unit=DEFAULT_UNIT):
     values, transform = build_grid(polygon_lonlat)
 
     _, inside = mask_field(values, transform, UTM_CRS, polygon_lonlat, NODATA)
-    result = aggregate(values, inside, PIXEL_SIZE * PIXEL_SIZE, unit)
-    result["stress_breakdown"] = dict(mock_stress_split())
-    return result
+    return _summarise(values, inside, PIXEL_SIZE * PIXEL_SIZE, unit)
 
 
 if __name__ == "__main__":

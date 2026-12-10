@@ -13,6 +13,7 @@ The model's output unit is not final yet, so it is a single setting (--unit):
 
 import argparse
 
+import numpy as np
 import rasterio
 
 from make_synthetic_grid import load_polygon
@@ -54,6 +55,48 @@ def aggregate(values, inside, pixel_area_m2, unit=DEFAULT_UNIT):
             round(yield_tons / area_hectares, 3) if area_hectares > 0 else 0.0
         ),
     }
+
+
+def zone_summary(values, inside, pixel_area_m2, unit=DEFAULT_UNIT):
+    """Split the field pixels into high, medium and low thirds by yield.
+
+    Each zone reports its mean in tons per hectare, using the same unit
+    rule as aggregate(), so the zones agree with the field mean.
+    """
+    if unit not in SUPPORTED_UNITS:
+        raise ValueError(f"unit must be one of {SUPPORTED_UNITS}, got '{unit}'")
+
+    field_values = values[inside]
+    # Ignore nodata or NaN pixels so they cannot distort the zones
+    field_values = field_values[np.isfinite(field_values)]
+
+    # Three zones need at least three pixels
+    if field_values.size < 3:
+        return []
+
+    if unit == "kg_per_pixel":
+        tons_per_ha = field_values / pixel_area_m2 * 10
+    else:
+        tons_per_ha = field_values * 10
+
+    thirds = np.array_split(np.sort(tons_per_ha), 3)
+    labels = ["low", "medium", "high"]
+
+    zones = []
+    for label, part in zip(labels, thirds):
+        zones.append(
+            {
+                "label": label,
+                "yield_tons_per_hectare": round(float(part.mean()), 3),
+                "area_hectares": round(part.size * pixel_area_m2 / 10000, 4),
+            }
+        )
+
+    # Show the best zone first and number them 1, 2, 3
+    zones.reverse()
+    for number, zone in enumerate(zones, start=1):
+        zone["zone_id"] = number
+    return zones
 
 
 def main():

@@ -1,3 +1,8 @@
+import json
+import sys
+from pathlib import Path
+
+from django.shortcuts import get_object_or_404
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
@@ -5,6 +10,11 @@ from rest_framework.response import Response
 
 from .models import FarmPlot
 from .serializers import FarmPlotSerializer
+
+# The processing scripts live in the project-level processing/ folder
+PROCESSING_DIR = Path(__file__).resolve().parents[1] / "processing"
+if str(PROCESSING_DIR) not in sys.path:
+    sys.path.insert(0, str(PROCESSING_DIR))
 
 
 class FarmPlotListView(generics.ListCreateAPIView):
@@ -30,22 +40,30 @@ def health_check(request):
     """Lightweight check that Django is running; it does not touch the database."""
     return Response({"status": "ok"})
 
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def plot_result(request, pk):
-    """DRAFT of the result contract: a fixed mock payload, not a real prediction."""
+    """Yield, area and zones are computed from the plot polygon on a synthetic grid.
+
+    The stress split is still mock until the real model arrives.
+    """
+    plot = get_object_or_404(FarmPlot, pk=pk)
+
+    # Imported here so the server still starts if a processing library breaks
+    from pipeline import process_polygon
+
+    computed = process_polygon(json.loads(plot.boundary.geojson))
+
     return Response(
         {
-            "plot_id": pk,
+            "plot_id": plot.pk,
             "is_mock": True,
-            "area_hectares": 17.41,
-            "yield_tons": 42.7,
-            "mean_yield_tons_per_hectare": 2.45,
-            "stress_breakdown": {"heat_percent": 75, "salinity_percent": 25},
-            "zones": [
-                {"zone_id": 1, "label": "high", "yield_tons_per_hectare": 3.1},
-                {"zone_id": 2, "label": "medium", "yield_tons_per_hectare": 2.4},
-                {"zone_id": 3, "label": "low", "yield_tons_per_hectare": 1.6},
-            ],
+            "mock_parts": ["yield_grid", "stress_breakdown"],
+            "area_hectares": computed["area_hectares"],
+            "yield_tons": computed["yield_tons"],
+            "mean_yield_tons_per_hectare": computed["mean_yield_tons_per_hectare"],
+            "stress_breakdown": computed["stress_breakdown"],
+            "zones": computed["zones"],
         }
     )

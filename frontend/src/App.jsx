@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import FieldMap from './FieldMap';
 import SavedFields from './SavedFields';
+import Result from './Result';
+import Reveal from './Reveal';
 import './App.css';
 
 // Icons are unicode escapes so the file stays safe in any editor encoding
@@ -53,15 +55,80 @@ const STEPS = [
   },
 ];
 
-// Corners of the field outline drawn in the hero picture
-const FIELD_POINTS = [
-  [120, 110],
-  [340, 70],
-  [420, 210],
-  [330, 320],
-  [150, 290],
-  [90, 200],
+// Words that scroll across the lime strip under the hero
+const MARQUEE_ITEMS = [
+  'Draw your own field',
+  'Yield in tons',
+  'Heat stress',
+  'Salty soil',
+  'Wheat and mustard',
+  'Made for Rajasthan',
 ];
+
+const STATS = [
+  {
+    to: 2.5,
+    decimals: 1,
+    suffix: ' m',
+    label: 'Pixel size we work at. Common satellite pixels are 10 m.',
+  },
+  {
+    to: 1600,
+    label: 'Pixels in one hectare, so even a small field is counted closely.',
+  },
+  {
+    text: 'Under 2 ha',
+    label: 'Size of most farms in Rajasthan. Small fields need a closer look.',
+  },
+  {
+    to: 2,
+    label: 'Stress signals we separate: heat and salty soil.',
+  },
+];
+
+// Corners of the field boundary drawn over the wheat in the hero picture
+const FIELD_POINTS = [
+  [70, 305],
+  [200, 268],
+  [360, 276],
+  [440, 322],
+  [380, 376],
+  [130, 384],
+];
+
+// Four rows of wheat, back row small and far, front row big and near
+const WHEAT_ROWS = [
+  { y: 264, scale: 0.55, count: 16 },
+  { y: 302, scale: 0.75, count: 14 },
+  { y: 342, scale: 0.95, count: 12 },
+  { y: 388, scale: 1.2, count: 10 },
+];
+
+// Built once, with fixed formulas (no randomness), so the field looks the same on every load
+function buildStalks() {
+  const stalks = [];
+  WHEAT_ROWS.forEach((row, rowIndex) => {
+    const gap = 460 / row.count;
+    for (let i = 0; i < row.count; i += 1) {
+      stalks.push({
+        key: `${rowIndex}-${i}`,
+        row: rowIndex,
+        x: 20 + (i + (rowIndex % 2) * 0.5) * gap + ((i * 7 + rowIndex * 3) % 9) - 4,
+        y: row.y,
+        scale: row.scale,
+        height: 66 + ((i * 13 + rowIndex * 5) % 20),
+        index: stalks.length,
+      });
+    }
+  });
+  return stalks;
+}
+
+const STALKS = buildStalks();
+
+function prefersReducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 function BrandMark() {
   return (
@@ -69,7 +136,7 @@ function BrandMark() {
       <polygon
         points="4,10 20,4 28,16 18,28 6,22"
         fill="none"
-        stroke="#e5a823"
+        stroke="#c8f560"
         strokeWidth="3"
         strokeLinejoin="round"
       />
@@ -79,44 +146,103 @@ function BrandMark() {
 
 function Navbar({ view, onHome, onMap, onFields, onHow }) {
   return (
-    <header className="site-nav">
-      <button type="button" className="brand" onClick={onHome}>
-        <BrandMark />
-        <span>VHR-YieldNet</span>
-      </button>
+    <header className={view === 'home' ? 'site-nav' : 'site-nav is-solid'}>
+      <div className="nav-pill">
+        <button type="button" className="brand" onClick={onHome}>
+          <BrandMark />
+          <span>VHR-YieldNet</span>
+        </button>
 
-      <nav className="nav-links" aria-label="Main">
-        <button
-          type="button"
-          className="nav-link"
-          aria-current={view === 'home' ? 'page' : undefined}
-          onClick={onHome}
-        >
-          Home
-        </button>
-        <button type="button" className="nav-link" onClick={onHow}>
-          How it works
-        </button>
-        <button
-          type="button"
-          className="nav-link"
-          aria-current={view === 'fields' ? 'page' : undefined}
-          onClick={onFields}
-        >
-          My fields
-        </button>
-        <button type="button" className="nav-link" disabled title="Coming soon">
-          My yield
-        </button>
-        <button type="button" className="nav-cta" onClick={onMap}>
-          Draw my field
-        </button>
-      </nav>
+        <nav className="nav-links" aria-label="Main">
+          <button
+            type="button"
+            className="nav-link"
+            aria-current={view === 'home' ? 'page' : undefined}
+            onClick={onHome}
+          >
+            Home
+          </button>
+          <button type="button" className="nav-link" onClick={onHow}>
+            How it works
+          </button>
+          <button
+            type="button"
+            className="nav-link"
+            aria-current={view === 'fields' ? 'page' : undefined}
+            onClick={onFields}
+          >
+            My fields
+          </button>
+          <button type="button" className="nav-link" disabled title="Coming soon">
+            My yield
+          </button>
+          <button type="button" className="nav-cta" onClick={onMap}>
+            Draw my field
+            <span className="btn-arrow" aria-hidden="true">
+              {'\u2197'}
+            </span>
+          </button>
+        </nav>
+      </div>
     </header>
   );
 }
 
-function FieldArt() {
+// One wheat plant: stem plus pairs of grains. Two nested groups so growing and swaying do not fight
+function Stalk({ stalk }) {
+  const heads = [0, 1, 2, 3, 4];
+
+  return (
+    <g transform={`translate(${stalk.x} ${stalk.y}) scale(${stalk.scale})`}>
+      <g
+        className="stalk-grow"
+        style={{ animationDelay: `${stalk.index * 28}ms` }}
+      >
+        <g
+          className={`stalk-sway shade-${stalk.row}`}
+          style={{
+            animationDelay: `${(stalk.index % 7) * -0.55}s`,
+            animationDuration: `${3.8 + (stalk.index % 5) * 0.35}s`,
+          }}
+        >
+          <path className="stalk-stem" d={`M0 0 V${-stalk.height}`} />
+          {heads.map((k) => {
+            const cy = -stalk.height + 3 + k * 8;
+            return (
+              <g key={k}>
+                <ellipse
+                  className="stalk-grain"
+                  cx="-4.5"
+                  cy={cy + 3}
+                  rx="3"
+                  ry="7"
+                  transform={`rotate(-28 -4.5 ${cy + 3})`}
+                />
+                <ellipse
+                  className="stalk-grain"
+                  cx="4.5"
+                  cy={cy + 3}
+                  rx="3"
+                  ry="7"
+                  transform={`rotate(28 4.5 ${cy + 3})`}
+                />
+              </g>
+            );
+          })}
+          <ellipse
+            className="stalk-grain"
+            cx="0"
+            cy={-stalk.height - 6}
+            rx="3"
+            ry="8"
+          />
+        </g>
+      </g>
+    </g>
+  );
+}
+
+function WheatField() {
   const points = FIELD_POINTS.map((p) => p.join(',')).join(' ');
 
   return (
@@ -125,27 +251,42 @@ function FieldArt() {
         viewBox="0 0 500 400"
         preserveAspectRatio="xMidYMid slice"
         role="img"
-        aria-label="A field with its boundary drawn around it"
+        aria-label="A wheat field with its boundary marked"
       >
         <defs>
-          <pattern
-            id="crop-rows"
-            width="26"
-            height="26"
-            patternUnits="userSpaceOnUse"
-            patternTransform="rotate(-18)"
-          >
-            <rect width="26" height="26" fill="#2a6a4a" />
-            <rect width="13" height="26" fill="#357d58" />
-          </pattern>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#06190f" />
+            <stop offset="1" stopColor="#1a5a3d" />
+          </linearGradient>
+          <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#12402c" />
+            <stop offset="1" stopColor="#0a2a1c" />
+          </linearGradient>
         </defs>
-        <rect width="500" height="400" fill="url(#crop-rows)" />
+        <rect width="500" height="400" fill="url(#sky)" />
+        <circle className="sun" cx="410" cy="82" r="46" />
+        <rect y="258" width="500" height="142" fill="url(#ground)" />
+
+        {STALKS.map((stalk) => (
+          <Stalk key={stalk.key} stalk={stalk} />
+        ))}
+
         <polygon className="art-fill" points={points} />
         <polygon className="art-line" points={points} pathLength="1" />
         {FIELD_POINTS.map(([x, y]) => (
-          <circle key={`${x}-${y}`} className="art-dot" cx={x} cy={y} r="7" />
+          <circle key={`${x}-${y}`} className="art-dot" cx={x} cy={y} r="6" />
         ))}
       </svg>
+    </div>
+  );
+}
+
+// A card that pops out of the field, with a thin stem pointing down into the wheat
+function FloatCard({ className, label, value, delay }) {
+  return (
+    <div className={`float-card ${className}`} style={{ '--d': delay }}>
+      <span className="float-label">{label}</span>
+      <span className="float-value">{value}</span>
     </div>
   );
 }
@@ -153,25 +294,141 @@ function FieldArt() {
 function Hero({ onMap, onHow }) {
   return (
     <section className="hero">
-      <div className="hero-text">
-        <h1>Know how much your field will yield.</h1>
-        <p className="hero-lead">
-          Draw your field on the map and get an estimate of the harvest, in tons
-          and in tons per hectare.
-        </p>
-        <div className="hero-actions">
-          <button type="button" className="btn-primary" onClick={onMap}>
-            Draw my field
-          </button>
-          <button type="button" className="btn-secondary" onClick={onHow}>
-            How it works
-          </button>
+      <div className="hero-bg" aria-hidden="true" />
+      <div className="hero-inner">
+        <div className="hero-text">
+          <p className="eyebrow">Crop yield estimates for Rajasthan</p>
+          <h1>
+            Know how much your field will <span className="mark">yield</span>.
+          </h1>
+          <p className="hero-lead">
+            Draw your field on the map and get an estimate of the harvest, in
+            tons and in tons per hectare.
+          </p>
+          <div className="hero-actions">
+            <button type="button" className="btn-lime" onClick={onMap}>
+              Draw my field
+              <span className="btn-arrow" aria-hidden="true">
+                {'\u2197'}
+              </span>
+            </button>
+            <button type="button" className="btn-ghost" onClick={onHow}>
+              How it works
+            </button>
+          </div>
         </div>
-        <p className="hero-note">
-          Test version: the numbers are samples, not a real forecast yet.
-        </p>
+
+        <div className="hero-stage">
+          <WheatField />
+          <FloatCard
+            className="float-a"
+            label="Field area"
+            value="13.2 ha"
+            delay="1.5s"
+          />
+          <FloatCard
+            className="float-b"
+            label="Expected yield"
+            value="4.0 t/ha"
+            delay="1.9s"
+          />
+          <FloatCard
+            className="float-c"
+            label="Bigger stress"
+            value="Heat"
+            delay="2.3s"
+          />
+        </div>
       </div>
-      <FieldArt />
+    </section>
+  );
+}
+
+function Marquee() {
+  // The list is doubled so the strip can loop without a gap
+  const items = [...MARQUEE_ITEMS, ...MARQUEE_ITEMS];
+
+  return (
+    <div className="marquee" aria-hidden="true">
+      <div className="marquee-track">
+        {items.map((item, index) => (
+          <span className="marquee-item" key={`${item}-${index}`}>
+            {item}
+            <span className="marquee-dot" />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Counts up to a number the first time it scrolls into view
+function CountUp({ to, decimals = 0 }) {
+  const ref = useRef(null);
+  const [value, setValue] = useState(() =>
+    prefersReducedMotion() || !('IntersectionObserver' in window) ? to : 0
+  );
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || prefersReducedMotion() || !('IntersectionObserver' in window)) {
+      return undefined;
+    }
+
+    let frame = 0;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+
+        const start = performance.now();
+        const duration = 1400;
+        const tick = (now) => {
+          const progress = Math.min((now - start) / duration, 1);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          setValue(to * eased);
+          if (progress < 1) frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+      },
+      { threshold: 0.4 }
+    );
+    observer.observe(node);
+
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [to]);
+
+  return (
+    <span ref={ref}>
+      {value.toLocaleString('en-IN', {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      })}
+    </span>
+  );
+}
+
+function Stats() {
+  return (
+    <section className="stats" aria-label="Project numbers">
+      <div className="stats-inner">
+        {STATS.map((stat) => (
+          <div className="stat" key={stat.label}>
+            <p className="stat-number">
+              {stat.text ?? (
+                <>
+                  <CountUp to={stat.to} decimals={stat.decimals} />
+                  {stat.suffix}
+                </>
+              )}
+            </p>
+            <p className="stat-label">{stat.label}</p>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -182,10 +439,9 @@ function OptionsCarousel({ onPick }) {
   const scrollByCard = (direction) => {
     const track = trackRef.current;
     if (!track) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     track.scrollBy({
       left: direction * 320,
-      behavior: reduceMotion ? 'auto' : 'smooth',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
     });
   };
 
@@ -220,11 +476,14 @@ function OptionsCarousel({ onPick }) {
         aria-label="Options"
         tabIndex={0}
       >
-        {OPTIONS.map((option) => (
+        {OPTIONS.map((option, index) => (
           <button
             key={option.id}
             type="button"
-            className={option.main ? 'option-card is-main' : 'option-card'}
+            className={
+              option.main ? 'option-card rise is-main' : 'option-card rise'
+            }
+            style={{ '--i': index }}
             disabled={!option.ready}
             onClick={() => onPick(option.id)}
           >
@@ -253,7 +512,7 @@ function HowItWorks() {
       </h2>
       <ol className="steps">
         {STEPS.map((step, index) => (
-          <li className="step" key={step.title}>
+          <li className="step rise" style={{ '--i': index }} key={step.title}>
             <span className="step-num" aria-hidden="true">
               {index + 1}
             </span>
@@ -268,41 +527,119 @@ function HowItWorks() {
   );
 }
 
-function Footer({ onMap, onHow }) {
+// Wheat silhouette along the top of the footer, so the footer looks like the ground it grows from
+function WheatEdge() {
+  return (
+    <svg
+      className="footer-wheat"
+      viewBox="0 0 1200 90"
+      preserveAspectRatio="xMidYMax slice"
+      aria-hidden="true"
+    >
+      <defs>
+        <pattern id="wheat-tall" width="34" height="90" patternUnits="userSpaceOnUse">
+          <path d="M17 90 V26" stroke="#06190f" strokeWidth="2.4" />
+          <ellipse cx="12.5" cy="24" rx="3.2" ry="8" transform="rotate(-24 12.5 24)" fill="#06190f" />
+          <ellipse cx="21.5" cy="24" rx="3.2" ry="8" transform="rotate(24 21.5 24)" fill="#06190f" />
+          <ellipse cx="12.5" cy="35" rx="3.2" ry="8" transform="rotate(-24 12.5 35)" fill="#06190f" />
+          <ellipse cx="21.5" cy="35" rx="3.2" ry="8" transform="rotate(24 21.5 35)" fill="#06190f" />
+          <ellipse cx="17" cy="14" rx="3" ry="9" fill="#06190f" />
+        </pattern>
+        <pattern id="wheat-short" width="47" height="90" patternUnits="userSpaceOnUse">
+          <path d="M23 90 V52" stroke="#06190f" strokeWidth="2.2" />
+          <ellipse cx="19" cy="52" rx="3" ry="7" transform="rotate(-24 19 52)" fill="#06190f" />
+          <ellipse cx="27" cy="52" rx="3" ry="7" transform="rotate(24 27 52)" fill="#06190f" />
+          <ellipse cx="23" cy="43" rx="3" ry="8" fill="#06190f" />
+        </pattern>
+      </defs>
+      <rect width="1200" height="90" fill="url(#wheat-short)" />
+      <rect width="1200" height="90" fill="url(#wheat-tall)" />
+    </svg>
+  );
+}
+
+function Footer({ onHome, onMap, onFields, onHow }) {
   return (
     <footer className="site-footer">
-      <div className="footer-inner">
-        <div>
-          <p className="footer-brand">VHR-YieldNet</p>
-          <p className="footer-note">
-            Crop yield estimates for fields in Rajasthan. Test version: the
-            numbers come from sample data until the real model is connected.
-          </p>
+      <WheatEdge />
+      <div className="footer-main">
+        <div className="footer-inner">
+          <div className="footer-about">
+            <p className="footer-brand">VHR-YieldNet</p>
+            <p className="footer-note">
+              Crop yield estimates for the small farms of Rajasthan. Draw your
+              field, and see how much it can give and what is holding it back.
+            </p>
+            <button type="button" className="btn-lime" onClick={onMap}>
+              Draw my field
+              <span className="btn-arrow" aria-hidden="true">
+                {'\u2197'}
+              </span>
+            </button>
+          </div>
+
+          <nav className="footer-col" aria-label="Explore">
+            <h3>Explore</h3>
+            <button type="button" className="footer-link" onClick={onHome}>
+              Home
+            </button>
+            <button type="button" className="footer-link" onClick={onHow}>
+              How it works
+            </button>
+            <button type="button" className="footer-link" onClick={onFields}>
+              My fields
+            </button>
+            <button type="button" className="footer-link" onClick={onMap}>
+              Draw my field
+            </button>
+          </nav>
+
+          <div className="footer-col">
+            <h3>What you get</h3>
+            <ul>
+              <li>Area of your field</li>
+              <li>Expected harvest</li>
+              <li>Heat or salty soil</li>
+              <li>Zones inside the field</li>
+            </ul>
+          </div>
+
+          <div className="footer-col">
+            <h3>Built for</h3>
+            <ul>
+              <li>Small farms of Rajasthan</li>
+              <li>Wheat and mustard</li>
+              <li>Phone and laptop</li>
+            </ul>
+          </div>
         </div>
-        <div className="footer-links">
-          <button type="button" className="footer-link" onClick={onMap}>
-            Draw my field
-          </button>
-          <button type="button" className="footer-link" onClick={onHow}>
-            How it works
-          </button>
-        </div>
+
+        <p className="footer-word" aria-hidden="true">
+          VHR-YieldNet
+        </p>
+        <p className="footer-small">
+          &copy; {new Date().getFullYear()} VHR-YieldNet. All rights reserved.
+        </p>
       </div>
-      <p className="footer-small">
-        Final-year project, SKIT Jaipur, {new Date().getFullYear()}
-      </p>
     </footer>
   );
 }
 
 function App() {
-  // 'home' shows the website, 'fields' the saved fields, 'map' the field map
+  // 'home', 'fields' (saved fields), 'result' (one field's result) or 'map'
   const [view, setView] = useState('home');
+  const [selectedPlot, setSelectedPlot] = useState(null);
 
   const openMap = () => setView('map');
 
   const openFields = () => {
     setView('fields');
+    window.scrollTo(0, 0);
+  };
+
+  const openResult = (plot) => {
+    setSelectedPlot(plot);
+    setView('result');
     window.scrollTo(0, 0);
   };
 
@@ -324,6 +661,15 @@ function App() {
     if (id === 'fields') openFields();
   };
 
+  const footer = (
+    <Footer
+      onHome={goHome}
+      onMap={openMap}
+      onFields={openFields}
+      onHow={goHow}
+    />
+  );
+
   return (
     <>
       <Navbar
@@ -343,9 +689,18 @@ function App() {
       {view === 'fields' && (
         <>
           <main>
-            <SavedFields onDraw={openMap} />
+            <SavedFields onDraw={openMap} onOpen={openResult} />
           </main>
-          <Footer onMap={openMap} onHow={goHow} />
+          {footer}
+        </>
+      )}
+
+      {view === 'result' && selectedPlot && (
+        <>
+          <main>
+            <Result plot={selectedPlot} onBack={openFields} />
+          </main>
+          {footer}
         </>
       )}
 
@@ -353,10 +708,16 @@ function App() {
         <>
           <main>
             <Hero onMap={openMap} onHow={goHow} />
-            <OptionsCarousel onPick={pickOption} />
-            <HowItWorks />
+            <Marquee />
+            <Stats />
+            <Reveal>
+              <OptionsCarousel onPick={pickOption} />
+            </Reveal>
+            <Reveal>
+              <HowItWorks />
+            </Reveal>
           </main>
-          <Footer onMap={openMap} onHow={goHow} />
+          {footer}
         </>
       )}
     </>

@@ -2,7 +2,9 @@ import json
 import sys
 from pathlib import Path
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.urls import reverse
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
@@ -51,19 +53,46 @@ def plot_result(request, pk):
     plot = get_object_or_404(FarmPlot, pk=pk)
 
     # Imported here so the server still starts if a processing library breaks
+    from heatmap import legend_colours, make_heatmap
     from pipeline import process_polygon
+    from shapely.geometry import shape
 
-    computed = process_polygon(json.loads(plot.boundary.geojson))
+    polygon = json.loads(plot.boundary.geojson)
+    computed = process_polygon(polygon)
+    # Only the bounds are needed here; the PNG has its own endpoint
+    _, bounds = make_heatmap(shape(polygon))
 
     return Response(
         {
             "plot_id": plot.pk,
             "is_mock": True,
             "mock_parts": ["yield_grid", "stress_breakdown"],
+            "unit": computed["unit"],
             "area_hectares": computed["area_hectares"],
             "yield_tons": computed["yield_tons"],
             "mean_yield_tons_per_hectare": computed["mean_yield_tons_per_hectare"],
             "stress_breakdown": computed["stress_breakdown"],
             "zones": computed["zones"],
+            "heatmap": {
+                "image_url": request.build_absolute_uri(
+                    reverse("cadastral:plot-heatmap", args=[plot.pk])
+                ),
+                "bounds": bounds,
+                "crs": "EPSG:4326",
+                "legend": legend_colours(),
+            },
         }
     )
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def plot_heatmap(request, pk):
+    """Transparent PNG heatmap of the yield zones for one plot."""
+    plot = get_object_or_404(FarmPlot, pk=pk)
+
+    from heatmap import make_heatmap
+    from shapely.geometry import shape
+
+    png_bytes, _ = make_heatmap(shape(json.loads(plot.boundary.geojson)))
+    return HttpResponse(png_bytes, content_type="image/png")

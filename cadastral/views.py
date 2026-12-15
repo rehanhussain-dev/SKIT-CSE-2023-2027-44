@@ -46,42 +46,20 @@ def health_check(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def plot_result(request, pk):
-    """Yield, area and zones are computed from the plot polygon on a synthetic grid.
+    """Result payload for one plot; see docs/payload-schema.md.
 
-    The stress split is still mock until the real model arrives.
+    The stress split and the model fields are still mock until the real model arrives.
     """
     plot = get_object_or_404(FarmPlot, pk=pk)
 
     # Imported here so the server still starts if a processing library breaks
-    from heatmap import legend_colours, make_heatmap
-    from pipeline import process_polygon
-    from shapely.geometry import shape
+    from result_payload import build_result
 
-    polygon = json.loads(plot.boundary.geojson)
-    computed = process_polygon(polygon)
-    # Only the bounds are needed here; the PNG has its own endpoint
-    _, bounds = make_heatmap(shape(polygon))
-
+    heatmap_url = request.build_absolute_uri(
+        reverse("cadastral:plot-heatmap", args=[plot.pk])
+    )
     return Response(
-        {
-            "plot_id": plot.pk,
-            "is_mock": True,
-            "mock_parts": ["yield_grid", "stress_breakdown"],
-            "unit": computed["unit"],
-            "area_hectares": computed["area_hectares"],
-            "yield_tons": computed["yield_tons"],
-            "mean_yield_tons_per_hectare": computed["mean_yield_tons_per_hectare"],
-            "stress_breakdown": computed["stress_breakdown"],
-            "zones": computed["zones"],
-            "heatmap": {
-                "image_url": request.build_absolute_uri(
-                    reverse("cadastral:plot-heatmap", args=[plot.pk])
-                ),
-                "bounds": bounds,
-                "crs": "EPSG:4326",
-                "legend": legend_colours(),
-            },
-        }
+        build_result(plot.pk, json.loads(plot.boundary.geojson), heatmap_url)
     )
 
 

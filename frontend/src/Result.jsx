@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchResult } from './api';
+import HeatmapMap from './HeatmapMap';
 
 // Plain words for farmers. The Hindi switch will replace this map later.
 const ZONE_NAMES = {
@@ -40,6 +41,7 @@ function Result({ plot, onBack }) {
   const biggerStress =
     stress && stress.heat_percent >= stress.salinity_percent ? 'Heat' : 'Salty soil';
   const zones = Array.isArray(result?.zones) ? result.zones : null;
+  const boundary = plot.geometry || plot.boundary;
 
   return (
     <section className="section" aria-labelledby="result-title">
@@ -66,64 +68,74 @@ function Result({ plot, onBack }) {
       )}
 
       {status === 'ready' && result && (
-        <div className="bento">
-          <div className="bento-card bento-main" style={{ '--i': 0 }}>
-            <p className="bento-label">Expected yield</p>
-            <p className="bento-value">{result.yield_tons} t</p>
-            <p className="bento-sub">
-              {result.mean_yield_tons_per_hectare} tons per hectare
-            </p>
-          </div>
+        <>
+          {result.heatmap && (
+            <HeatmapMap
+              heatmap={result.heatmap}
+              boundary={boundary}
+              zoneNames={ZONE_NAMES}
+            />
+          )}
 
-          <div className="bento-card" style={{ '--i': 1 }}>
-            <p className="bento-label">Field area</p>
-            <p className="bento-value">{result.area_hectares} ha</p>
-          </div>
-
-          {stress && (
-            <div className="bento-card" style={{ '--i': 2 }}>
-              <p className="bento-label">Bigger problem</p>
-              <p className="bento-value">{biggerStress}</p>
-              <div className="stress-bar" aria-hidden="true">
-                <span
-                  className="stress-heat"
-                  style={{ width: `${stress.heat_percent}%` }}
-                />
-                <span
-                  className="stress-salt"
-                  style={{ width: `${stress.salinity_percent}%` }}
-                />
-              </div>
+          <div className="bento">
+            <div className="bento-card bento-main" style={{ '--i': 0 }}>
+              <p className="bento-label">Expected yield</p>
+              <p className="bento-value">{result.yield_tons} t</p>
               <p className="bento-sub">
-                Heat {stress.heat_percent}% &middot; Salty soil{' '}
-                {stress.salinity_percent}%
+                {result.mean_yield_tons_per_hectare} tons per hectare
               </p>
             </div>
-          )}
 
-          {zones && (
-            <div className="bento-card bento-wide" style={{ '--i': 3 }}>
-              <p className="bento-label">Parts of your field</p>
-              {zones.length === 0 ? (
-                <p className="bento-sub">
-                  This field is too small to split into parts.
-                </p>
-              ) : (
-                <ul className="zone-list">
-                  {zones.map((zone) => (
-                    <li key={zone.zone_id}>
-                      <span>
-                        {ZONE_NAMES[zone.label] || zone.label} (
-                        {zone.area_hectares} ha)
-                      </span>
-                      <strong>{zone.yield_tons_per_hectare} t/ha</strong>
-                    </li>
-                  ))}
-                </ul>
-              )}
+            <div className="bento-card" style={{ '--i': 1 }}>
+              <p className="bento-label">Field area</p>
+              <p className="bento-value">{result.area_hectares} ha</p>
             </div>
-          )}
-        </div>
+
+            {stress && (
+              <div className="bento-card" style={{ '--i': 2 }}>
+                <p className="bento-label">Bigger problem</p>
+                <p className="bento-value">{biggerStress}</p>
+                <div className="stress-bar" aria-hidden="true">
+                  <span
+                    className="stress-heat"
+                    style={{ width: `${stress.heat_percent}%` }}
+                  />
+                  <span
+                    className="stress-salt"
+                    style={{ width: `${stress.salinity_percent}%` }}
+                  />
+                </div>
+                <p className="bento-sub">
+                  Heat {stress.heat_percent}% &middot; Salty soil{' '}
+                  {stress.salinity_percent}%
+                </p>
+              </div>
+            )}
+
+            {zones && (
+              <div className="bento-card bento-wide" style={{ '--i': 3 }}>
+                <p className="bento-label">Parts of your field</p>
+                {zones.length === 0 ? (
+                  <p className="bento-sub">
+                    This field is too small to split into parts.
+                  </p>
+                ) : (
+                  <ul className="zone-list">
+                    {zones.map((zone) => (
+                      <li key={zone.zone_id}>
+                        <span>
+                          {ZONE_NAMES[zone.label] || zone.label} (
+                          {zone.area_hectares} ha)
+                        </span>
+                        <strong>{zone.yield_tons_per_hectare} t/ha</strong>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       )}
     </section>
   );

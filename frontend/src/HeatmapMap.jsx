@@ -92,4 +92,4 @@ function HeatmapMap({ heatmap, boundary, zoneNames }) {
   );
 }
 
-export default HeatmapMap;git add frontend/src/HeatmapMap.jsx frontend/src/Result.jsx
+export default HeatmapMap;

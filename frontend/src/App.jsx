@@ -3,6 +3,8 @@ import FieldMap from './FieldMap';
 import SavedFields from './SavedFields';
 import Result from './Result';
 import Reveal from './Reveal';
+import Login from './Login';
+import { fetchMe, isLoggedIn, logout, setUnauthorizedHandler } from './api';
 import './App.css';
 
 // Icons are unicode escapes so the file stays safe in any editor encoding
@@ -144,7 +146,61 @@ function BrandMark() {
   );
 }
 
-function Navbar({ view, onHome, onMap, onFields, onHow }) {
+// Round avatar with the farmer's initial. Click it to see the name and the Log out button
+function ProfileMenu({ name, username, onLogout }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const close = (event) => {
+      if (event.type === 'keydown' && event.key !== 'Escape') return;
+      if (event.type === 'mousedown' && boxRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [open]);
+
+  const initial = name.trim().charAt(0).toUpperCase() || '?';
+
+  return (
+    <div className="profile-menu" ref={boxRef}>
+      <button
+        type="button"
+        className="profile-btn"
+        aria-haspopup="true"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="profile-avatar" aria-hidden="true">
+          {initial}
+        </span>
+        <span className="profile-name">{name}</span>
+      </button>
+
+      {open && (
+        <div className="profile-dropdown">
+          <p className="profile-label">Logged in as</p>
+          <p className="profile-fullname">{name}</p>
+          {username && username !== name && (
+            <p className="profile-username">@{username}</p>
+          )}
+          <button type="button" className="profile-logout" onClick={onLogout}>
+            Log out
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Navbar({ view, loggedIn, me, onHome, onFields, onHow, onLogin, onLogout }) {
   return (
     <header className={view === 'home' ? 'site-nav' : 'site-nav is-solid'}>
       <div className="nav-pill">
@@ -176,12 +232,25 @@ function Navbar({ view, onHome, onMap, onFields, onHow }) {
           <button type="button" className="nav-link" disabled title="Coming soon">
             My yield
           </button>
-          <button type="button" className="nav-cta" onClick={onMap}>
-            Draw my field
-            <span className="btn-arrow" aria-hidden="true">
-              {'\u2197'}
-            </span>
-          </button>
+          {loggedIn ? (
+            <ProfileMenu
+              name={me?.display_name || 'Account'}
+              username={me?.username}
+              onLogout={onLogout}
+            />
+          ) : (
+            <button
+              type="button"
+              className="nav-cta"
+              aria-current={view === 'login' ? 'page' : undefined}
+              onClick={onLogin}
+            >
+              Log in
+              <span className="btn-arrow" aria-hidden="true">
+                {'\u2197'}
+              </span>
+            </button>
+          )}
         </nav>
       </div>
     </header>
@@ -339,6 +408,29 @@ function Hero({ onMap, onHow }) {
             delay="2.3s"
           />
         </div>
+      </div>
+    </section>
+  );
+}
+
+// Highlighted call-to-action box that sends the farmer to the map
+function DrawBanner({ onMap }) {
+  return (
+    <section className="draw-banner" aria-labelledby="draw-title">
+      <div className="draw-banner-box">
+        <div>
+          <p className="draw-banner-eyebrow">Start here</p>
+          <h2 id="draw-title">Draw your field on the map</h2>
+          <p className="draw-banner-text">
+            It takes about a minute. Mark the boundary and we work out the rest.
+          </p>
+        </div>
+        <button type="button" className="btn-lime" onClick={onMap}>
+          Draw my field
+          <span className="btn-arrow" aria-hidden="true">
+            {'\u2197'}
+          </span>
+        </button>
       </div>
     </section>
   );
@@ -626,14 +718,45 @@ function Footer({ onHome, onMap, onFields, onHow }) {
 }
 
 function App() {
-  // 'home', 'fields' (saved fields), 'result' (one field's result) or 'map'
+  // 'home', 'login', 'fields' (saved fields), 'result' (one field's result) or 'map'
   const [view, setView] = useState('home');
   const [selectedPlot, setSelectedPlot] = useState(null);
+  const [loggedIn, setLoggedIn] = useState(isLoggedIn());
+  const [me, setMe] = useState(null);
+
+  // A 401 from the server means the saved token no longer works
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setLoggedIn(false);
+      setMe(null);
+      setView('login');
+    });
+  }, []);
+
+  // Ask the server who is logged in. This also proves the saved token still works
+  useEffect(() => {
+    if (!loggedIn) return undefined;
+    let cancelled = false;
+    fetchMe()
+      .then((data) => {
+        if (!cancelled) setMe(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [loggedIn]);
 
   const openMap = () => setView('map');
 
+  const openLogin = () => {
+    setView('login');
+    window.scrollTo(0, 0);
+  };
+
+  // Saved fields belong to the logged-in farmer, so everyone else sees the login form
   const openFields = () => {
-    setView('fields');
+    setView(loggedIn ? 'fields' : 'login');
     window.scrollTo(0, 0);
   };
 
@@ -656,6 +779,21 @@ function App() {
     }, 50);
   };
 
+  const handleLoggedIn = () => {
+    setLoggedIn(true);
+    setView('fields');
+    window.scrollTo(0, 0);
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    setLoggedIn(false);
+    setMe(null);
+    setSelectedPlot(null);
+    setView('home');
+    window.scrollTo(0, 0);
+  };
+
   const pickOption = (id) => {
     if (id === 'map') openMap();
     if (id === 'fields') openFields();
@@ -674,11 +812,23 @@ function App() {
     <>
       <Navbar
         view={view}
+        loggedIn={loggedIn}
+        me={me}
         onHome={goHome}
-        onMap={openMap}
         onFields={openFields}
         onHow={goHow}
+        onLogin={openLogin}
+        onLogout={handleLogout}
       />
+
+      {view === 'login' && (
+        <>
+          <main>
+            <Login onLoggedIn={handleLoggedIn} />
+          </main>
+          {footer}
+        </>
+      )}
 
       {view === 'map' && (
         <main className="map-shell">
@@ -710,6 +860,7 @@ function App() {
             <Hero onMap={openMap} onHow={goHow} />
             <Marquee />
             <Stats />
+            <DrawBanner onMap={openMap} />
             <Reveal>
               <OptionsCarousel onPick={pickOption} />
             </Reveal>

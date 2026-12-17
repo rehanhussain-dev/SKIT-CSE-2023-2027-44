@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.gis.db import models
 
 
@@ -6,6 +7,15 @@ class FarmPlot(models.Model):
   farmer_name = models.CharField(max_length=128, blank=True, null=True)
   village = models.CharField(max_length=128, default='Jhunjhunu')
   district = models.CharField(max_length=128, default='Rajasthan')
+
+  # The farmer who owns this plot. Empty for old plots that were saved before login existed
+  owner = models.ForeignKey(
+      settings.AUTH_USER_MODEL,
+      on_delete=models.SET_NULL,
+      null=True,
+      blank=True,
+      related_name='plots',
+  )
 
   # Spatial boundary polygon in standard WGS84
   boundary = models.PolygonField(srid=4326, spatial_index=True)

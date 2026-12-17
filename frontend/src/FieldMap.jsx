@@ -3,19 +3,15 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet-draw/dist/leaflet.draw.css';
 import 'leaflet-draw';
+import { fetchPlots, isLoggedIn, savePlot } from './api';
 
-// Base address of the Django API, read from frontend/.env
-const API_URL = import.meta.env.VITE_API_URL;
-
-
-
-// Loads every plot saved in the database and draws it on the map (read-only layer)
+// Loads the logged-in farmer's saved plots and draws them on the map (read-only layer)
 async function loadSavedFields(map, savedLayer) {
-  try {
-    const response = await fetch(`${API_URL}/v1/cadastral/plots/`);
-    if (!response.ok) return;
+  // Plots are private, so there is nothing to load before login
+  if (!isLoggedIn()) return;
 
-    const plots = await response.json();
+  try {
+    const plots = await fetchPlots();
     savedLayer.clearLayers();
 
     plots.forEach((plot) => {
@@ -73,10 +69,10 @@ function FieldMap() {
 
     const drawnItems = new L.FeatureGroup();
     map.addLayer(drawnItems);
-        // Separate layer for plots that are already saved (not editable, never re-saved)
+    // Separate layer for plots that are already saved (not editable, never re-saved)
     const savedLayer = new L.FeatureGroup();
     map.addLayer(savedLayer);
-        // Dev only: loading every saved plot is for testing, not for real farmers
+    // Dev only: shows the farmer's saved plots for testing
     if (import.meta.env.DEV) {
       loadSavedFields(map, savedLayer);
     }
@@ -156,10 +152,15 @@ function FieldMap() {
     }
   };
 
-  // Sends every polygon on the map to the Django API (one POST per polygon)
+  // Sends every polygon on the map to the API (one POST per polygon).
+  // The server makes the logged-in farmer the owner of each saved plot
   const handleSave = async () => {
     if (fields.length === 0) {
       setSaveStatus('Draw a polygon first.');
+      return;
+    }
+    if (!isLoggedIn()) {
+      setSaveStatus('Please log in first, then save your field.');
       return;
     }
 
@@ -168,36 +169,28 @@ function FieldMap() {
     let savedCount = 0;
 
     for (const feature of fields) {
-      // plot_code is optional; the API generates one when it is missing
-      const body = { boundary: feature.geometry };
-
-      // plot_code must be unique, so it is sent only when there is a single polygon
-      if (plotCode.trim() && fields.length === 1) {
-        body.plot_code = plotCode.trim();
-      }
+      // plot_code is optional and must be unique, so it is sent only for a single polygon
+      const code = fields.length === 1 ? plotCode.trim() : '';
 
       try {
-       const response = await fetch(`${API_URL}/v1/cadastral/plots/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-
-        if (!response.ok) {
-          const errorData = await response.json();
-          setSaveStatus(`Save failed: ${JSON.stringify(errorData)}`);
-          setSaving(false);
-          return;
-        }
+        await savePlot(feature.geometry, code);
         savedCount += 1;
       } catch (err) {
-        setSaveStatus('Could not reach the server. Is Django running?');
+        if (err.status === 401) {
+          setSaveStatus('Your login has ended. Please log in again.');
+        } else if (err.status === 400) {
+          setSaveStatus(
+            'The server did not accept this field. Check that its edges do not cross, and that the plot code is not already used.'
+          );
+        } else {
+          setSaveStatus('Could not reach the server. Is Django running?');
+        }
         setSaving(false);
         return;
       }
     }
 
-    setSaveStatus(`Saved ${savedCount} field(s).`);
+    setSaveStatus(`Saved ${savedCount} field(s). You can see them in My fields.`);
     setSaving(false);
   };
 
@@ -220,7 +213,7 @@ function FieldMap() {
           boxShadow: '0 1px 5px rgba(0,0,0,0.4)',
         }}
       >
-        {panelOpen ? '✕ Close' : '☰ Field Tools'}
+        {panelOpen ? '\u2715 Close' : '\u2630 Field Tools'}
       </button>
 
       {panelOpen && (
@@ -298,7 +291,7 @@ function FieldMap() {
           <hr style={{ margin: '10px 0' }} />
 
           <p style={{ margin: '0 0 6px 0', fontWeight: 'bold', fontSize: '13px' }}>
-            Save to database
+            Save to my fields
           </p>
           <input
             type="text"
@@ -326,7 +319,7 @@ function FieldMap() {
               opacity: saving ? 0.6 : 1,
             }}
           >
-            {saving ? 'Saving...' : 'Save to Django'}
+            {saving ? 'Saving...' : 'Save my field'}
           </button>
           {saveStatus && (
             <p style={{ fontSize: '12px', margin: '0 0 6px 0', wordBreak: 'break-word' }}>

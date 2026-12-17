@@ -1,16 +1,20 @@
-@import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700&family=Mukta:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Mukta:wght@400;500;600;700&display=swap');
 
 :root {
+  --forest: #0b2a1d;
+  --forest-deep: #06190f;
+  --forest-mid: #123d2b;
+  --lime: #c8f560;
+  --lime-hover: #d8ff7a;
   --ink: #10261c;
-  --canopy: #1f5a3f;
-  --canopy-dark: #163f2d;
-  --mustard: #e5a823;
-  --mist: #edf2ee;
+  --mist: #eef3ec;
   --white: #ffffff;
-  --line: #c9d8cd;
+  --line: #cfdccf;
   --muted: #4a6355;
-  --nav-h: 64px;
-  --heading: 'Baloo 2', 'Segoe UI', system-ui, sans-serif;
+  --on-dark: #cfe3d6;
+  --nav-h: 84px;
+  /* Hindi letters fall back to Mukta, which has Devanagari */
+  --heading: 'Bricolage Grotesque', 'Mukta', 'Segoe UI', system-ui, sans-serif;
   --body: 'Mukta', 'Segoe UI', system-ui, sans-serif;
   color-scheme: light;
 }
@@ -60,7 +64,7 @@ button {
 :focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px var(--mustard);
+  box-shadow: 0 0 0 6px var(--lime);
 }
 
 @media (prefers-reduced-motion: reduce) {

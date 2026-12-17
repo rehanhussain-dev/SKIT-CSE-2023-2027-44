@@ -46,7 +46,7 @@ function formatDate(value) {
   });
 }
 
-function PlotCard({ plot }) {
+function PlotCard({ plot, onOpen }) {
   const points = outlinePoints(plot.geometry || plot.boundary);
   const area =
     typeof plot.area_hectares === 'number' ? plot.area_hectares.toFixed(2) : '?';
@@ -73,12 +73,19 @@ function PlotCard({ plot }) {
           <strong>{area}</strong> hectares
         </p>
         <p className="plot-date">Saved on {formatDate(plot.created_at)}</p>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => onOpen(plot)}
+        >
+          See result
+        </button>
       </div>
     </article>
   );
 }
 
-function SavedFields({ onDraw }) {
+function SavedFields({ onDraw, onOpen }) {
   const [plots, setPlots] = useState([]);
   const [status, setStatus] = useState('loading');
   const [attempt, setAttempt] = useState(0);
@@ -145,7 +152,7 @@ function SavedFields({ onDraw }) {
       {status === 'ready' && plots.length > 0 && (
         <div className="plot-grid">
           {plots.map((plot) => (
-            <PlotCard key={plot.id} plot={plot} />
+            <PlotCard key={plot.id} plot={plot} onOpen={onOpen} />
           ))}
         </div>
       )}

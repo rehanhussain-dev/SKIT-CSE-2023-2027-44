@@ -2,10 +2,12 @@ import json
 import sys
 from pathlib import Path
 
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.urls import reverse
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticatedOrReadOnly
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .models import FarmPlot
@@ -18,20 +20,29 @@ if str(PROCESSING_DIR) not in sys.path:
 
 
 class FarmPlotListView(generics.ListCreateAPIView):
-    """List farm plots (GET) or create a new plot from a GeoJSON polygon (POST)."""
+    """List my farm plots (GET) or save a new plot as mine (POST). Login required."""
 
-    # Newest plots first, same as the old fields API
-    queryset = FarmPlot.objects.all().order_by("-created_at")
     serializer_class = FarmPlotSerializer
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        # A farmer only ever sees their own plots, newest first
+        return FarmPlot.objects.filter(owner=self.request.user).order_by("-created_at")
+
+    def perform_create(self, serializer):
+        # The owner comes from the login, never from the request body
+        serializer.save(owner=self.request.user)
 
 
 class FarmPlotDetailView(generics.RetrieveDestroyAPIView):
-    """Retrieve one plot (GET) or delete it (DELETE, login required)."""
+    """Retrieve (GET) or delete (DELETE) one of my plots. Login required."""
 
-    queryset = FarmPlot.objects.all()
     serializer_class = FarmPlotSerializer
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        # Someone else's plot gives 404, so its existence is not revealed
+        return FarmPlot.objects.filter(owner=self.request.user)
 
 
 @api_view(["GET"])
@@ -42,28 +53,33 @@ def health_check(request):
 
 
 @api_view(["GET"])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def plot_result(request, pk):
-    """Yield, area and zones are computed from the plot polygon on a synthetic grid.
+    """Result payload for one of my plots; see docs/payload-schema.md.
 
-    The stress split is still mock until the real model arrives.
+    The stress split and the model fields are still mock until the real model arrives.
     """
-    plot = get_object_or_404(FarmPlot, pk=pk)
+    plot = get_object_or_404(FarmPlot, pk=pk, owner=request.user)
 
     # Imported here so the server still starts if a processing library breaks
-    from pipeline import process_polygon
+    from result_payload import build_result
 
-    computed = process_polygon(json.loads(plot.boundary.geojson))
-
-    return Response(
-        {
-            "plot_id": plot.pk,
-            "is_mock": True,
-            "mock_parts": ["yield_grid", "stress_breakdown"],
-            "area_hectares": computed["area_hectares"],
-            "yield_tons": computed["yield_tons"],
-            "mean_yield_tons_per_hectare": computed["mean_yield_tons_per_hectare"],
-            "stress_breakdown": computed["stress_breakdown"],
-            "zones": computed["zones"],
-        }
+    heatmap_url = request.build_absolute_uri(
+        reverse("cadastral:plot-heatmap", args=[plot.pk])
     )
+    return Response(
+        build_result(plot.pk, json.loads(plot.boundary.geojson), heatmap_url)
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def plot_heatmap(request, pk):
+    """Transparent PNG heatmap of the yield zones for one of my plots."""
+    plot = get_object_or_404(FarmPlot, pk=pk, owner=request.user)
+
+    from heatmap import make_heatmap
+    from shapely.geometry import shape
+
+    png_bytes, _ = make_heatmap(shape(json.loads(plot.boundary.geojson)))
+    return HttpResponse(png_bytes, content_type="image/png")

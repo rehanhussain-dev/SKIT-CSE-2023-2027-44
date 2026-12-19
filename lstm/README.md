@@ -751,3 +751,170 @@ reproducible NDVI forecasting pipeline.
 It does not yet establish validated super-resolution
 crop-growth prediction, measured farm yield accuracy
 or completed WOFOST-LSTM physics-informed fusion.
+
+
+
+---
+
+## Week 23: Physics-Informed Loss and Joint Model Development
+
+**Duration:** 14–20 December 2026
+**Contributor:** Pratik
+**Sprint:** PINN Loss and Joint Model Training
+
+### 1. Work Completed
+
+- Synchronized the personal branch with upstream main
+  at commit `8194237`.
+- Verified existing WOFOST physical trajectories.
+- Implemented structural physics-informed loss.
+- Developed temporal alignment between satellite
+  sequences and WOFOST observations.
+- Implemented a dual-branch LSTM-WOFOST fusion model.
+- Integrated empirical, physical target and physics losses.
+- Verified gradient propagation and model optimization.
+- Conducted controlled training and physics-loss ablation.
+- Implemented kg/pixel conversion and verified a
+  synthetic GeoTIFF for downstream integration.
+
+### 2. New Source Files
+
+| File | Purpose |
+|---|---|
+| `physics_loss.py` | Physical consistency constraints |
+| `fusion_alignment.py` | Temporal alignment and validity masks |
+| `fusion_model.py` | Dual-branch LSTM-WOFOST architecture |
+| `fusion_loss.py` | Combined training objective |
+| `yield_export.py` | Yield conversion from kg/ha to kg/pixel |
+
+### 3. Physics-Informed Architecture
+
+The fusion model processes satellite observations
+and WOFOST physical states through separate LSTM
+encoders before combining their representations.
+
+Physical variables: LAI, TAGP, TWLV, TWST and TWSO.
+
+Implemented constraints:
+
+- Nonnegative LAI and biomass.
+- Biomass balance: TAGP = TWLV + TWST + TWSO.
+- Storage consistency: TWSO <= TAGP.
+
+Combined training objective:
+
+    L_total = L_NDVI + alpha * L_physical
+              + lambda * L_physics
+
+The architecture supports missing physical inputs
+and configurable loss weights.
+
+| Configuration | Trainable parameters |
+|---|---:|
+| NDVI-only satellite features | 3,526 |
+| Full satellite features | 3,654 |
+
+### 4. Temporal Alignment Results
+
+| Partition | Total sequences | Complete physical matches |
+|---|---:|---:|
+| Training | 52 | 0 |
+| Validation | 29 | 0 |
+| Testing | 27 | 9 |
+| Total | 108 | 9 |
+
+All alignment integrity tests passed.
+
+Available WOFOST trajectories cover only the
+held-out 2025-2026 season. No test-season observations
+were used for model optimization.
+
+### 5. Controlled Training Results
+
+Configuration: 200 epochs, Adam optimizer,
+learning rate 0.001, seed 42 and four synthetic
+samples with three valid physical targets.
+
+| Metric | Initial | Final |
+|---|---:|---:|
+| Combined loss | 7.333636 | 0.030614 |
+| NDVI loss | 0.070064 | 0.002631 |
+| Physical target loss | 7.108425 | 0.027663 |
+| Physics loss | 0.155148 | 0.000320 |
+
+Combined training loss decreased by 99.58%.
+
+All model architecture, numerical loss, masking,
+gradient propagation and optimization tests passed.
+
+### 6. Physics-Loss Ablation
+
+| Metric | Without physics | With physics |
+|---|---:|---:|
+| NDVI loss | 0.001742 | 0.002631 |
+| Physical target loss | 0.011651 | 0.027663 |
+| Physics loss | 0.011136 | 0.000320 |
+| Biomass balance error (kg/ha) | 92.9397 | 16.4620 |
+
+Physics regularization reduced biomass balance error
+by 82.29% and physics consistency loss by 97.12%,
+while increasing empirical and physical target errors.
+
+These synthetic experiments demonstrate technical
+feasibility, not real-world prediction accuracy.
+
+### 7. Yield Conversion and Integration
+
+Output convention:
+
+    kg/pixel = kg/ha * pixel_area_m2 / 10000
+
+A synthetic GeoTIFF was generated and verified
+for downstream integration.
+
+| Property | Value |
+|---|---|
+| CRS | EPSG:32643 |
+| Resolution | 2.5 m x 2.5 m |
+| Data type | Float32 |
+| Bands | 1 |
+| Unit | kg_per_pixel |
+| NoData | -9999 |
+| IS_MOCK | true |
+| Expected synthetic total | 9.375 kg |
+
+All conversion and 11 invalid-input tests passed.
+GeoTIFF values and metadata were verified.
+
+The sample is not an actual yield prediction.
+Unit conversion preserves the original dry or wet
+mass basis. Downstream integration testing is pending.
+
+### 8. Current Limitations
+
+- Validated 2.5 m SR training imagery unavailable.
+- Missing verified crop identity and measured yield.
+- Missing training and validation WOFOST trajectories.
+- Local Pandas and PCSE import restrictions.
+- No independent real-data joint model evaluation.
+
+### 9. Next Steps
+
+- Obtain validated SR vegetation sequences.
+- Generate season-specific WOFOST trajectories.
+- Construct leakage-safe paired training datasets.
+- Train and validate the joint model on eligible data.
+- Optimize physics-loss weights.
+- Develop validated field-level yield raster outputs.
+
+### 10. Weekly Conclusion
+
+Established the preliminary physics-informed
+LSTM-WOFOST fusion framework and verified its
+optimization and structural consistency.
+
+Existing benchmarks, checkpoints and other
+contributors' source code remain unchanged.
+
+Actual supervised yield training remains pending
+suitable upstream data and environment availability.

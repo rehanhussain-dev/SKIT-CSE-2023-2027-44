@@ -1,0 +1,3 @@
+crop_name,variety_type,source_ref,region_district,sowing_window_start,sowing_window_end,maturity_days_min,maturity_days_max,benchmark_yield_t_ha,potential_yield_t_ha,salinity_ec_threshold_ds_m,heat_stress_temp_c,notes
+Indian Mustard,Irrigated / Semi-Arid,ICAR-DRMR Bharatpur (placeholder),Jhunjhunu,10-15,11-15,120,145,1.4,2.2,6.0,30.0,Replace benchmark/potential yields with official ICAR-DRMR 2026 report figures
+Wheat,Rabi Irrigated,GCES 2026 (placeholder),Jhunjhunu,11-01,11-30,115,140,3.2,4.5,6.0,32.0,Replace with official GCES 2026 district CCE record

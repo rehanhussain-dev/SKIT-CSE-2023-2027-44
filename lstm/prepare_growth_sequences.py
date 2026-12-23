@@ -1,4 +1,3 @@
-
 import argparse
 from pathlib import Path
 
@@ -76,11 +75,24 @@ SEASON_SPLITS = {
 }
 
 
+# Optional team-wide split; retain the original as the default.
+SHARED_SEASON_SPLITS = {
+    "train": [*SEASON_SPLITS["train"], "2022-2023"],
+    "validation": ["2023-2024"],
+    "test": list(SEASON_SPLITS["test"]),
+}
+
+
 def load_observations(
     input_file=INPUT_FILE,
     expected_source_type=NATIVE_SOURCE_TYPE,
     vegetation_features=None,
+    season_splits=None,
+    require_shared_metadata=False,
 ):
+
+    if season_splits is None:
+        season_splits = SEASON_SPLITS
 
     if vegetation_features is None:
         vegetation_features = VEGETATION_FEATURES
@@ -110,6 +122,9 @@ def load_observations(
         "crop_identity",
         *vegetation_features,
     ]
+
+    if require_shared_metadata:
+        required.append("split")
 
     missing = [
         col for col in required
@@ -216,7 +231,7 @@ def load_observations(
 
     known_seasons = {
         season
-        for seasons in SEASON_SPLITS.values()
+        for seasons in season_splits.values()
         for season in seasons
     }
 
@@ -224,6 +239,20 @@ def load_observations(
         known_seasons
     ):
         raise ValueError("Unexpected season detected.")
+
+    if require_shared_metadata:
+        # Rehan uses "val"; the LSTM uses "validation".
+        expected = {
+            season: split
+            for split, seasons in season_splits.items()
+            for season in seasons
+        }
+        declared = (
+            accepted["split"].astype("string").str.strip()
+            .replace({"val": "validation"})
+        )
+        if not declared.eq(accepted["season"].map(expected)).fillna(False).all():
+            raise ValueError("Shared partition metadata disagrees with season policy.")
 
     return accepted.sort_values(
         ["field_id", "season", "date"]
@@ -234,7 +263,11 @@ def create_sequences(
     df,
     split,
     feature_columns=None,
+    season_splits=None,
 ):
+
+    if season_splits is None:
+        season_splits = SEASON_SPLITS
 
     if feature_columns is None:
         feature_columns = FEATURE_COLUMNS
@@ -244,7 +277,7 @@ def create_sequences(
     metadata = []
 
     subset = df[
-        df["season"].isin(SEASON_SPLITS[split])
+        df["season"].isin(season_splits[split])
     ]
 
     groups = subset.groupby(
@@ -382,7 +415,23 @@ def main():
         help="New directory for separate experimental outputs.",
     )
 
+    parser.add_argument(
+        "--split-policy",
+        choices=["original", "shared"],
+        default="original",
+        help="Use the original benchmark split or Rehan's shared season split.",
+    )
+
     args = parser.parse_args()
+
+    season_splits = (
+        SHARED_SEASON_SPLITS
+        if args.split_policy == "shared"
+        else SEASON_SPLITS
+    )
+
+    if args.split_policy == "shared" and args.input is None:
+        parser.error("Shared split requires --input with integrated partition metadata.")
 
     input_file = (
         args.input.resolve()
@@ -412,6 +461,7 @@ def main():
         args.input is not None
         or args.source_type is not None
         or feature_profile != "full"
+        or args.split_policy != "original"
     ) and args.output_dir is None:
 
         parser.error(
@@ -450,17 +500,20 @@ def main():
         input_file=input_file,
         expected_source_type=source_type,
         vegetation_features=vegetation_features,
+        season_splits=season_splits,
+        require_shared_metadata=(args.split_policy == "shared"),
     )
 
     datasets = {}
     metadata_parts = []
 
-    for split in SEASON_SPLITS:
+    for split in season_splits:
 
         x, y, meta = create_sequences(
             df,
             split,
             feature_columns=feature_columns,
+            season_splits=season_splits,
         )
 
         datasets[split] = {
@@ -541,7 +594,7 @@ def main():
             "normalization_mean": means.tolist(),
             "normalization_std": stds.tolist(),
             "normalization_fitted_on": "train",
-            "season_splits": SEASON_SPLITS,
+            "season_splits": season_splits,
             "target": "next_weekly_ndvi",
             "source": str(input_file),
             "source_type": source_type,
@@ -558,6 +611,7 @@ def main():
     print("Input dataset:", input_file)
     print("Declared source type:", source_type)
     print("Feature profile:", feature_profile)
+    print("Split policy:", args.split_policy)
     print("Accepted observations:", len(df))
     print("Sequence length:", SEQUENCE_LENGTH)
     print("Input features:", feature_columns)

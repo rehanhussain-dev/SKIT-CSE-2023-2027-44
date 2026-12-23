@@ -42,6 +42,7 @@ function FieldMap() {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const drawnItemsRef = useRef(null);
+  const locationLayerRef = useRef(null);
   const [coordInput, setCoordInput] = useState('');
   const [error, setError] = useState('');
   const [fieldCount, setFieldCount] = useState(0);
@@ -50,6 +51,8 @@ function FieldMap() {
   const [plotCode, setPlotCode] = useState('');
   const [saveStatus, setSaveStatus] = useState('');
   const [saving, setSaving] = useState(false);
+  const [locationStatus, setLocationStatus] = useState('');
+  const [locating, setLocating] = useState(false);
 
   // Reads every polygon on the map (drawn + manual) and keeps state in sync
   const syncFields = () => {
@@ -119,6 +122,64 @@ function FieldMap() {
       mapInstanceRef.current = null;
     };
   }, []);
+
+  // Moves the map to where the farmer is standing. It does not draw the field boundary
+  const handleUseLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setLocationStatus('This browser cannot find your location.');
+      return;
+    }
+
+    setLocating(true);
+    setLocationStatus('Finding your location...');
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude, accuracy } = position.coords;
+        const map = mapInstanceRef.current;
+        setLocating(false);
+        if (!map) return;
+
+        // Replace the earlier marker if the button is pressed again
+        if (locationLayerRef.current) locationLayerRef.current.remove();
+
+        const here = L.featureGroup([
+          L.circle([latitude, longitude], {
+            radius: accuracy,
+            color: '#2c7fb8',
+            weight: 1,
+            fillOpacity: 0.1,
+          }),
+          L.circleMarker([latitude, longitude], {
+            radius: 7,
+            color: '#ffffff',
+            weight: 2,
+            fillColor: '#2c7fb8',
+            fillOpacity: 1,
+          }),
+        ]).addTo(map);
+        locationLayerRef.current = here;
+
+        map.fitBounds(here.getBounds(), { maxZoom: 17 });
+        setLocationStatus(
+          `You are here (about ${Math.round(accuracy)} m accurate). Now draw your field boundary.`
+        );
+      },
+      (problem) => {
+        setLocating(false);
+        if (problem.code === 1) {
+          setLocationStatus(
+            'Location is blocked. Allow it in your browser, or find your village on the map.'
+          );
+        } else if (problem.code === 3) {
+          setLocationStatus('Finding your location took too long. Please try again.');
+        } else {
+          setLocationStatus('Your location is not available right now.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  };
 
   const handleLoadCoordinates = () => {
     setError('');
@@ -215,6 +276,52 @@ function FieldMap() {
       >
         {panelOpen ? '\u2715 Close' : '\u2630 Field Tools'}
       </button>
+
+      <div
+        style={{
+          position: 'absolute',
+          top: '10px',
+          right: '10px',
+          zIndex: 1001,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-end',
+          gap: '6px',
+          maxWidth: '280px',
+        }}
+      >
+        <button
+          onClick={handleUseLocation}
+          disabled={locating}
+          style={{
+            padding: '10px 16px',
+            borderRadius: '999px',
+            border: '2px solid #0f3b27',
+            background: '#c8f560',
+            color: '#06190f',
+            fontWeight: 'bold',
+            cursor: locating ? 'wait' : 'pointer',
+            boxShadow: '0 1px 5px rgba(0,0,0,0.4)',
+          }}
+        >
+          {locating ? 'Finding...' : 'Use my location'}
+        </button>
+        {locationStatus && (
+          <p
+            role="status"
+            style={{
+              margin: 0,
+              padding: '8px 10px',
+              borderRadius: '8px',
+              background: 'white',
+              fontSize: '12px',
+              boxShadow: '0 1px 5px rgba(0,0,0,0.4)',
+            }}
+          >
+            {locationStatus}
+          </p>
+        )}
+      </div>
 
       {panelOpen && (
         <div

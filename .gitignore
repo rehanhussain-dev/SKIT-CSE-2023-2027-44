@@ -74,3 +74,14 @@ srgan.zip
 
 # Local source code review reference
 /gee_ingestion_review.txt
+
+
+# Week 24 generated fusion experiments
+/lstm/experiments/
+
+# Generated historical WOFOST simulations
+/wofost/outputs/historical_scenarios/
+
+# Historical NASA POWER weather datasets
+/wofost/weather/raw/nasa_power_historical_2016_2024.json
+/wofost/weather/processed/nasa_power_historical_2016_2024.csv

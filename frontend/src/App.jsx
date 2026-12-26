@@ -4,7 +4,13 @@ import SavedFields from './SavedFields';
 import Result from './Result';
 import Reveal from './Reveal';
 import Login from './Login';
-import { fetchMe, isLoggedIn, logout, setUnauthorizedHandler } from './api';
+import {
+  fetchMe,
+  fetchPlots,
+  isLoggedIn,
+  logout,
+  setUnauthorizedHandler,
+} from './api';
 import './App.css';
 
 // Icons are unicode escapes so the file stays safe in any editor encoding
@@ -717,19 +723,47 @@ function Footer({ onHome, onMap, onFields, onHow }) {
   );
 }
 
+const SCREENS = ['home', 'login', 'fields', 'map'];
+
+// The address bar holds the current screen (for example #/fields or #/result/7),
+// so a refresh stays on the same screen and the Back button works
+function readHash() {
+  const [name = '', id = ''] = window.location.hash.replace(/^#\/?/, '').split('/');
+  if (name === 'result') {
+    const plotId = Number(id);
+    if (Number.isInteger(plotId) && plotId > 0) return { view: 'result', plotId };
+    return { view: 'home' };
+  }
+  return { view: SCREENS.includes(name) ? name : 'home' };
+}
+
+function goTo(path) {
+  window.location.hash = `#/${path}`;
+}
+
 function App() {
-  // 'home', 'login', 'fields' (saved fields), 'result' (one field's result) or 'map'
-  const [view, setView] = useState('home');
+  const [route, setRoute] = useState(readHash);
   const [selectedPlot, setSelectedPlot] = useState(null);
+  const [plotMissing, setPlotMissing] = useState(false);
   const [loggedIn, setLoggedIn] = useState(isLoggedIn());
   const [me, setMe] = useState(null);
+
+  // Follow the address bar, including the browser's Back and Forward buttons
+  useEffect(() => {
+    const onHashChange = () => {
+      setRoute(readHash());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   // A 401 from the server means the saved token no longer works
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setLoggedIn(false);
       setMe(null);
-      setView('login');
+      goTo('login');
     });
   }, []);
 
@@ -747,32 +781,54 @@ function App() {
     };
   }, [loggedIn]);
 
-  const openMap = () => setView('map');
+  // A result link needs the plot itself, so fetch it when the page is opened or refreshed
+  useEffect(() => {
+    if (route.view !== 'result' || !loggedIn) return undefined;
+    if (selectedPlot && selectedPlot.id === route.plotId) return undefined;
 
-  const openLogin = () => {
-    setView('login');
-    window.scrollTo(0, 0);
-  };
+    let cancelled = false;
+    fetchPlots()
+      .then((data) => {
+        if (cancelled) return;
+        const plots = Array.isArray(data) ? data : data.results ?? [];
+        const found = plots.find((plot) => plot.id === route.plotId);
+        if (found) {
+          setSelectedPlot(found);
+          setPlotMissing(false);
+        } else {
+          setPlotMissing(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPlotMissing(true);
+      });
 
-  // Saved fields belong to the logged-in farmer, so everyone else sees the login form
-  const openFields = () => {
-    setView(loggedIn ? 'fields' : 'login');
-    window.scrollTo(0, 0);
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [route, loggedIn, selectedPlot]);
+
+  // Saved fields and results belong to the logged-in farmer
+  const needsLogin = route.view === 'fields' || route.view === 'result';
+  const view = needsLogin && !loggedIn ? 'login' : route.view;
+
+  const openMap = () => goTo('map');
+  const openLogin = () => goTo('login');
+  const openFields = () => goTo(loggedIn ? 'fields' : 'login');
 
   const openResult = (plot) => {
     setSelectedPlot(plot);
-    setView('result');
-    window.scrollTo(0, 0);
+    setPlotMissing(false);
+    goTo(`result/${plot.id}`);
   };
 
   const goHome = () => {
-    setView('home');
+    goTo('home');
     window.scrollTo(0, 0);
   };
 
   const goHow = () => {
-    setView('home');
+    goTo('home');
     // Wait one moment so the home page is on screen before scrolling
     setTimeout(() => {
       document.getElementById('how')?.scrollIntoView();
@@ -781,8 +837,7 @@ function App() {
 
   const handleLoggedIn = () => {
     setLoggedIn(true);
-    setView('fields');
-    window.scrollTo(0, 0);
+    goTo('fields');
   };
 
   const handleLogout = async () => {
@@ -790,8 +845,7 @@ function App() {
     setLoggedIn(false);
     setMe(null);
     setSelectedPlot(null);
-    setView('home');
-    window.scrollTo(0, 0);
+    goTo('home');
   };
 
   const pickOption = (id) => {
@@ -845,10 +899,27 @@ function App() {
         </>
       )}
 
-      {view === 'result' && selectedPlot && (
+      {view === 'result' && (
         <>
           <main>
-            <Result plot={selectedPlot} onBack={openFields} />
+            {selectedPlot && selectedPlot.id === route.plotId ? (
+              <Result key={selectedPlot.id} plot={selectedPlot} onBack={openFields} />
+            ) : (
+              <section className="section">
+                {plotMissing ? (
+                  <div className="state-box" role="alert">
+                    <p>This field was not found in your saved fields.</p>
+                    <button type="button" className="btn-secondary" onClick={openFields}>
+                      Back to my fields
+                    </button>
+                  </div>
+                ) : (
+                  <p className="state-line" role="status">
+                    Loading your field...
+                  </p>
+                )}
+              </section>
+            )}
           </main>
           {footer}
         </>

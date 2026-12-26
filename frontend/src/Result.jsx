@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchResult } from './api';
+import AdvisoryCard from './AdvisoryCard';
 import HeatmapMap from './HeatmapMap';
 
 // Plain words for farmers. The Hindi switch will replace this map later.
@@ -134,6 +135,8 @@ function Result({ plot, onBack }) {
                 )}
               </div>
             )}
+
+            <AdvisoryCard keys={result.advisory_keys} />
           </div>
         </>
       )}

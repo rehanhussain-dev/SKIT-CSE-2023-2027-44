@@ -10,7 +10,8 @@ from shapely.geometry import shape
 
 from heatmap import legend_colours, make_heatmap
 from make_synthetic_grid import DEFAULT_POLYGON
-from pipeline import process_polygon
+from model_output import raster_is_mock, raster_unit
+from pipeline import process_field, process_polygon
 
 # Fields that need the real model; they stay None until it exists
 MODEL_FIELDS = (
@@ -28,15 +29,31 @@ def advisory_keys(stress):
     return ["salinity_main_cause", "heat_secondary_cause"]
 
 
-def build_result(plot_id, polygon_geojson, heatmap_url):
-    """Return the full result dictionary described in docs/payload-schema.md."""
-    computed = process_polygon(polygon_geojson)
-    _, bounds = make_heatmap(shape(polygon_geojson))
+def build_result(plot_id, polygon_geojson, heatmap_url, raster_path=None):
+    """Return the full result dictionary described in docs/payload-schema.md.
+
+    With raster_path the yield comes from the model's raster file, otherwise
+    from the synthetic test grid.
+    """
+    if raster_path is None:
+        computed = process_polygon(polygon_geojson)
+        yield_is_mock = True
+    else:
+        computed = process_field(
+            polygon_geojson, raster_path, unit=raster_unit(raster_path)
+        )
+        # A sample file from the model team can still say it is only a test
+        yield_is_mock = raster_is_mock(raster_path)
+
+    _, bounds = make_heatmap(shape(polygon_geojson), raster_path)
+
+    mock_parts = ["yield_grid"] if yield_is_mock else []
+    mock_parts += ["stress_breakdown", *MODEL_FIELDS]
 
     payload = {
         "plot_id": plot_id,
         "is_mock": True,
-        "mock_parts": ["yield_grid", "stress_breakdown", *MODEL_FIELDS],
+        "mock_parts": mock_parts,
         "unit": computed["unit"],
         "area_hectares": computed["area_hectares"],
         "yield_tons": computed["yield_tons"],

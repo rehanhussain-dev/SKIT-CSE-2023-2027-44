@@ -57,18 +57,25 @@ def health_check(request):
 def plot_result(request, pk):
     """Result payload for one of my plots; see docs/payload-schema.md.
 
+    Yield comes from the model's raster when one exists for this plot
+    (see processing/model_output.py), otherwise from the synthetic test grid.
     The stress split and the model fields are still mock until the real model arrives.
     """
     plot = get_object_or_404(FarmPlot, pk=pk, owner=request.user)
 
     # Imported here so the server still starts if a processing library breaks
+    from model_output import model_raster_for
     from result_payload import build_result
+    from shapely.geometry import shape
+
+    polygon = json.loads(plot.boundary.geojson)
+    raster_path = model_raster_for(plot.plot_code, shape(polygon))
 
     heatmap_url = request.build_absolute_uri(
         reverse("cadastral:plot-heatmap", args=[plot.pk])
     )
     return Response(
-        build_result(plot.pk, json.loads(plot.boundary.geojson), heatmap_url)
+        build_result(plot.pk, polygon, heatmap_url, raster_path=raster_path)
     )
 
 
@@ -79,7 +86,9 @@ def plot_heatmap(request, pk):
     plot = get_object_or_404(FarmPlot, pk=pk, owner=request.user)
 
     from heatmap import make_heatmap
+    from model_output import model_raster_for
     from shapely.geometry import shape
 
-    png_bytes, _ = make_heatmap(shape(json.loads(plot.boundary.geojson)))
+    polygon = shape(json.loads(plot.boundary.geojson))
+    png_bytes, _ = make_heatmap(polygon, model_raster_for(plot.plot_code, polygon))
     return HttpResponse(png_bytes, content_type="image/png")

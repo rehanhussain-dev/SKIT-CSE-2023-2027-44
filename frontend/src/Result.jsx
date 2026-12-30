@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchResult } from './api';
 import AdvisoryCard from './AdvisoryCard';
+import ErrorBoundary from './ErrorBoundary';
 import HeatmapMap from './HeatmapMap';
 
 // Plain words for farmers. The Hindi switch will replace this map later.
@@ -71,11 +72,16 @@ function Result({ plot, onBack }) {
       {status === 'ready' && result && (
         <>
           {result.heatmap && (
-            <HeatmapMap
-              heatmap={result.heatmap}
-              boundary={boundary}
-              zoneNames={ZONE_NAMES}
-            />
+            <ErrorBoundary
+              key={result.heatmap.image_url}
+              message="The map could not be shown. Your numbers are below."
+            >
+              <HeatmapMap
+                heatmap={result.heatmap}
+                boundary={boundary}
+                zoneNames={ZONE_NAMES}
+              />
+            </ErrorBoundary>
           )}
 
           <div className="bento">
@@ -136,7 +142,9 @@ function Result({ plot, onBack }) {
               </div>
             )}
 
-            <AdvisoryCard keys={result.advisory_keys} />
+            <ErrorBoundary message="The advice could not be shown.">
+              <AdvisoryCard keys={result.advisory_keys} />
+            </ErrorBoundary>
           </div>
         </>
       )}
